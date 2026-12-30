@@ -1,9 +1,7 @@
 # Payments Ledger API: Design
 
-- **Status:** draft, awaiting review
+- **Status:** approved
 - **Date:** 2026-12-30
-
-Items marked **[Proposed]** are open for review. Everything else is a settled decision or follows directly from one.
 
 ## 1. Intent
 
@@ -122,7 +120,7 @@ Example: a charge of 100.00 with a 4% platform fee and a 2.50 gateway fee, then 
 | `payment_succeeded` | `gateway_receivable` 100.00 | `merchant_payable` 96.00, `platform_fee_revenue` 4.00 |
 | `payment_settled` | `cash` 97.50, `gateway_fee_expense` 2.50 | `gateway_receivable` 100.00 |
 | `refund_succeeded` | `merchant_payable` 30.00 | `gateway_receivable` 30.00 |
-| `refund_settled` **[Proposed]** | `gateway_receivable` 30.00 | `cash` 30.00 |
+| `refund_settled` | `gateway_receivable` 30.00 | `cash` 30.00 |
 
 `refund_settled` is needed to bring `gateway_receivable` back to zero after the gateway deducts the refund from a settlement. If the gateway charges a fee on the refund, the journal also debits `gateway_fee_expense` and credits `cash` by that fee.
 
@@ -180,7 +178,7 @@ Refund:   pending -> processing -> succeeded | failed
 
 "Not found" does not prove that the original request will never arrive; it may still be in flight. The adapter contract therefore requires the gateway to treat the reference as an idempotency key: two submissions with one reference can never produce two charges. The lookup avoids unnecessary submissions, and the reference makes the remaining race safe.
 
-The recovery sweep looks for payments and refunds in `processing` whose `next_check_at` has passed. **[Proposed]** The first check happens after 1 minute, with exponential backoff up to 1 hour. A payment is never failed automatically because of its age; old ones are exposed as a metric. If the gateway never gives a definite answer, the payment stays in `processing`, and a stuck refund keeps its amount reserved. v1 has no operator action to resolve this; it is a documented limitation.
+The recovery sweep looks for payments and refunds in `processing` whose `next_check_at` has passed. The first check happens after 1 minute, with exponential backoff up to 1 hour. A payment is never failed automatically because of its age; old ones are exposed as a metric. If the gateway never gives a definite answer, the payment stays in `processing`, and a stuck refund keeps its amount reserved. v1 has no operator action to resolve this; it is a documented limitation.
 
 The worker, the sweep and the inbound gateway webhook all record results through the same operation. It locks the row and applies these rules: same final result is a no-op, a conflicting final result is logged as an error and changes nothing. A gateway that reverses a refund after reporting it as successful is therefore detected but not corrected in v1.
 
@@ -190,7 +188,7 @@ Refunds follow the same flow, with the refund id as the gateway reference.
 
 - Only `succeeded` payments can be refunded. Otherwise the API returns `409`.
 - Omitting `amount` refunds everything that remains.
-- **[Proposed]** The payment has two counters: `refunded_amount` (succeeded) and `refund_reserved_amount` (in progress). Creating a refund locks the payment row and reserves the amount. Success moves it to `refunded_amount`; failure releases it.
+- The payment has two counters: `refunded_amount` (succeeded) and `refund_reserved_amount` (in progress). Creating a refund locks the payment row and reserves the amount. Success moves it to `refunded_amount`; failure releases it.
 - A check constraint guarantees `refunded_amount + refund_reserved_amount <= amount`, so the database also enforces invariant 5. Exceeding it returns `422`.
 
 ## 8. API
@@ -244,7 +242,7 @@ Location: /v1/payments/0199f3a2-7c11-7e90-b1d4-2f6a9c0e5b77
 
 ### Authentication
 
-- **[Proposed]** OpenIddict, hosted in the API, issues the tokens. Clients come from seed data.
+- OpenIddict, hosted in the API, issues the tokens. Clients come from seed data.
 - Tokens carry the merchant id. Merchant and admin access use separate scopes.
 - A resource that belongs to another merchant returns `404`.
 
@@ -259,7 +257,7 @@ Location: /v1/payments/0199f3a2-7c11-7e90-b1d4-2f6a9c0e5b77
 - Keys are scoped to the merchant. The request hash covers method, path and body.
 - The handler takes a transaction-level PostgreSQL advisory lock on merchant and key without waiting. Failing to get it returns `409`. The lock disappears with the transaction, so a crash cannot leave a key stuck.
 - Only accepted requests are stored. A rejected request can be corrected and sent again with the same key.
-- **[Proposed]** Keys expire after 24 hours. After that, reusing a key creates a new operation.
+- Keys expire after 24 hours. After that, reusing a key creates a new operation.
 
 ## 9. Data model
 
@@ -320,7 +318,7 @@ Stripe has two constraints the adapter must handle: its search is eventually con
 - A consumer creates one delivery per active endpoint. The dispatcher claims due deliveries for a limited time, sends them outside any transaction and records the result.
 - The signature is HMAC-SHA256 over `timestamp.body`, sent in a header with the timestamp. Every attempt is signed again with a new timestamp.
 - Any `2xx` is success. Redirects are not followed.
-- **[Proposed]** 8 attempts over about 24 hours, with delays of 1 min, 5 min, 30 min, 2 h, 4 h, 7 h and 10 h, plus random jitter. After that the delivery is `failed`.
+- 8 attempts over about 24 hours, with delays of 1 min, 5 min, 30 min, 2 h, 4 h, 7 h and 10 h, plus random jitter. After that the delivery is `failed`.
 - A manual retry makes one new attempt immediately. A delivery that is still pending returns `409`.
 - Outside local development only `https` URLs are accepted. Internal addresses are blocked when the connection is opened, after DNS resolution, to prevent SSRF through DNS rebinding.
 - Secrets are encrypted at rest with a key supplied through an environment variable.
@@ -340,15 +338,15 @@ CSV columns: `gateway_reference,type,gross_amount,fee_amount,net_amount,currency
 | `matched` | Amount and currency agree. Posts the settlement journal |
 | `amount_mismatch` | Present on both sides with a different amount or currency |
 | `missing_in_ledger` | In the file, but with no successful payment or refund in the ledger |
-| `already_settled` **[Proposed]** | A previous line already settled this payment or refund |
+| `already_settled` | A previous line already settled this payment or refund |
 
 `already_settled` covers a repeated line in a different file, which `file_hash` cannot detect. Without it, the line would violate the ledger's unique constraint and abort the import.
 
-The report also lists `missing_in_settlement`: successful payments and refunds that have not appeared in any file within the expected period. **[Proposed]** The period is 2 days, configurable.
+The report also lists `missing_in_settlement`: successful payments and refunds that have not appeared in any file within the expected period. The period is 2 days, configurable.
 
 Discrepancies are only reported. v1 makes no automatic adjustment.
 
-**[Proposed]** Each import also re-evaluates earlier `missing_in_ledger` lines from the same provider. A payment recovered after a timeout can appear in a settlement file before its success is recorded here; without this step it would never be settled in the ledger.
+Each import also re-evaluates earlier `missing_in_ledger` lines from the same provider. A payment recovered after a timeout can appear in a settlement file before its success is recorded here; without this step it would never be settled in the ledger.
 
 ## 13. Security
 
@@ -397,7 +395,7 @@ Integration tests use real PostgreSQL and RabbitMQ through Testcontainers. In-me
 | 7 | Observability and load | Dashboard and measured numbers in the README |
 | 8 | Stripe adapter in test mode | Changing the provider does not change the domain |
 
-Every milestone leaves the project working. **[Proposed]** Milestones 0 to 3 form the first version worth presenting.
+Every milestone leaves the project working. Milestones 0 to 3 form the first version worth presenting.
 
 ### v1 is complete when
 
@@ -406,9 +404,9 @@ Every milestone leaves the project working. **[Proposed]** Milestones 0 to 3 for
 - The README includes a diagram, a five-minute quick start, design decisions, measured numbers and known limitations.
 - A video of up to two minutes shows `tok_timeout` completing without a double charge.
 
-## 17. Decisions to confirm
+## 17. Confirmed decisions
 
-| Topic | Proposal | Section |
+| Topic | Decision | Section |
 |---|---|---|
 | Token issuer | OpenIddict inside the API | 8 |
 | Webhook retries | 8 attempts over about 24 hours | 11 |
