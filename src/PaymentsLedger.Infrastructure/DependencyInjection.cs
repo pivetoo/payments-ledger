@@ -1,0 +1,38 @@
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
+using PaymentsLedger.Infrastructure.Health;
+using RabbitMQ.Client;
+
+namespace PaymentsLedger.Infrastructure;
+
+public static class DependencyInjection
+{
+    public const string ReadinessTag = "ready";
+
+    private static readonly TimeSpan HealthCheckTimeout = TimeSpan.FromSeconds(3);
+
+    public static IServiceCollection AddInfrastructure(this IServiceCollection services, IConfiguration configuration)
+    {
+        var postgres = GetRequiredConnectionString(configuration, "Postgres");
+        var rabbitMq = GetRequiredConnectionString(configuration, "RabbitMq");
+
+        services.AddSingleton(_ => NpgsqlDataSource.Create(postgres));
+        services.AddSingleton<IConnectionFactory>(new ConnectionFactory { Uri = new Uri(rabbitMq) });
+
+        services.AddHealthChecks()
+            .AddCheck<PostgresHealthCheck>("postgres", tags: [ReadinessTag], timeout: HealthCheckTimeout)
+            .AddCheck<RabbitMqHealthCheck>("rabbitmq", tags: [ReadinessTag], timeout: HealthCheckTimeout);
+
+        return services;
+    }
+
+    private static string GetRequiredConnectionString(IConfiguration configuration, string name)
+    {
+        var value = configuration.GetConnectionString(name);
+
+        return string.IsNullOrWhiteSpace(value)
+            ? throw new InvalidOperationException($"Setting 'ConnectionStrings:{name}' is required.")
+            : value;
+    }
+}
