@@ -1,0 +1,13 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/FakeGateway/FakeGateway.csproj" />
+    <Project Path="src/PaymentsLedger.Api/PaymentsLedger.Api.csproj" />
+    <Project Path="src/PaymentsLedger.Domain/PaymentsLedger.Domain.csproj" />
+    <Project Path="src/PaymentsLedger.Infrastructure/PaymentsLedger.Infrastructure.csproj" />
+    <Project Path="src/PaymentsLedger.Worker/PaymentsLedger.Worker.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/PaymentsLedger.IntegrationTests/PaymentsLedger.IntegrationTests.csproj" />
+    <Project Path="tests/PaymentsLedger.UnitTests/PaymentsLedger.UnitTests.csproj" />
+  </Folder>
+</Solution>
