@@ -1,0 +1,80 @@
+# Default credentials are for local use only. Override them with environment variables.
+x-connections: &connections
+  ConnectionStrings__Postgres: Host=postgres;Database=payments_ledger;Username=payments;Password=${POSTGRES_PASSWORD:-local_only}
+  ConnectionStrings__RabbitMq: amqp://payments:${RABBITMQ_PASSWORD:-local_only}@rabbitmq:5672
+
+x-dependencies: &dependencies
+  postgres:
+    condition: service_healthy
+  rabbitmq:
+    condition: service_healthy
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_DB: payments_ledger
+      POSTGRES_USER: payments
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-local_only}
+    volumes:
+      - postgres-data:/var/lib/postgresql
+    healthcheck:
+      # -h avoids reporting ready during the image's socket-only initialization phase.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "payments", "-d", "payments_ledger"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  rabbitmq:
+    image: rabbitmq:4-management-alpine
+    hostname: rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: payments
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-local_only}
+    ports:
+      - "127.0.0.1:15672:15672"
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
+      interval: 5s
+      timeout: 10s
+      retries: 20
+
+  api:
+    build:
+      context: .
+      args:
+        PROJECT: PaymentsLedger.Api
+    environment: *connections
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on: *dependencies
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/health/ready"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  worker:
+    build:
+      context: .
+      args:
+        PROJECT: PaymentsLedger.Worker
+    environment: *connections
+    depends_on: *dependencies
+
+  fake-gateway:
+    build:
+      context: .
+      args:
+        PROJECT: FakeGateway
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/health/live"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+volumes:
+  postgres-data:
+  rabbitmq-data:
