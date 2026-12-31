@@ -4,6 +4,7 @@ using PaymentsLedger.Worker.Charges;
 using PaymentsLedger.Worker.Maintenance;
 using PaymentsLedger.Worker.Messaging;
 using PaymentsLedger.Worker.Recovery;
+using PaymentsLedger.Worker.Refunds;
 
 namespace PaymentsLedger.Worker;
 
@@ -18,7 +19,7 @@ public sealed class WorkerOptions
 
     public TimeSpan GatewayTimeout { get; init; } = TimeSpan.FromSeconds(10);
 
-    /// <summary>How long a payment may stay in processing before the gateway is asked about it.</summary>
+    /// <summary>How long a payment or refund may stay in processing before the gateway is asked about it.</summary>
     public TimeSpan FirstCheckDelay { get; init; } = TimeSpan.FromMinutes(1);
 
     /// <summary>The wait doubles after each check without an answer, up to this limit.</summary>
@@ -41,8 +42,10 @@ public static class WorkerSetup
         services.AddSingleton(options);
         services.AddFakeGateway(configuration, options.GatewayTimeout);
         services.AddScoped<ChargeProcessor>();
+        services.AddScoped<RefundProcessor>();
         services.AddHostedService<OutboxPublisher>();
         services.AddHostedService<ChargeConsumer>();
+        services.AddHostedService<RefundConsumer>();
         services.AddSingleton<RecoverySweep>();
         services.AddHostedService(provider => provider.GetRequiredService<RecoverySweep>());
         services.AddHostedService<IdempotencyKeyCleanup>();

@@ -1,6 +1,6 @@
 #!/bin/sh
-# Checks the running Compose services from the outside: payments are charged once and never lost, even when
-# the gateway does not answer, the worker is killed or RabbitMQ is stopped.
+# Checks the running Compose services from the outside: payments are charged and refunded once and never lost,
+# even when the gateway does not answer, the worker is killed or RabbitMQ is stopped.
 # Start the services with FIRST_CHECK_DELAY=00:00:15 to avoid waiting a minute for the first recovery check.
 set -eu
 
@@ -26,25 +26,35 @@ create_payment() {
     sed -n 's/.*"id": *"\([^"]*\)".*/\1/p'
 }
 
+# Takes a payment id, a unique key and an amount. Prints the refund id, or nothing if the request failed.
+create_refund() {
+  curl -sS --fail "$api/v1/payments/$1/refunds" \
+    -H "Authorization: Bearer $token" -H "Idempotency-Key: $2" -H "Content-Type: application/json" \
+    -d "{\"amount\": $3}" |
+    sed -n 's/^{"id": *"\([^"]*\)".*/\1/p'
+}
+
+# Takes an id, and "refunds" if it is not a payment.
 status_of() {
-  curl -sS --fail "$api/v1/payments/$1" -H "Authorization: Bearer $token" |
+  curl -sS --fail "$api/v1/${2:-payments}/$1" -H "Authorization: Bearer $token" |
     sed -n 's/.*"status": *"\([^"]*\)".*/\1/p'
 }
 
 expect_succeeded() {
   [ -n "$1" ] || fail "$2 (it was not created)"
   for _ in $(seq 1 120); do
-    if [ "$(status_of "$1")" = succeeded ]; then
+    if [ "$(status_of "$1" "${3:-payments}")" = succeeded ]; then
       echo "ok: $2"
       return
     fi
     sleep 1
   done
-  fail "$2 (status: $(status_of "$1"))"
+  fail "$2 (status: $(status_of "$1" "${3:-payments}"))"
 }
 
+# Takes a reference, and "refunds" if it is not a charge.
 charges_of() {
-  docker compose exec -T fake-gateway wget -qO- http://127.0.0.1:8080/stats/charges |
+  docker compose exec -T fake-gateway wget -qO- "http://127.0.0.1:8080/stats/${2:-charges}" |
     sed -n "s/.*\"$1\": *\([0-9]*\).*/\1/p"
 }
 
@@ -59,10 +69,20 @@ expect_charged_once() {
   [ "$(journals_of "$1")" = 1 ] || fail "$2, but the ledger has $(journals_of "$1") journals"
 }
 
-expect_charged_once "$(create_payment "smoke-$run-1" tok_success)" "a payment is charged"
+expect_refunded_once() {
+  expect_succeeded "$1" "$2" refunds
+  [ "$(charges_of "$1" refunds)" = 1 ] || fail "$2, but the gateway made $(charges_of "$1" refunds) refunds"
+  [ "$(journals_of "$1")" = 1 ] || fail "$2, but the ledger has $(journals_of "$1") journals"
+}
 
-expect_charged_once "$(create_payment "smoke-$run-2" tok_timeout)" \
-  "a payment is charged once when the gateway never answers"
+charged=$(create_payment "smoke-$run-1" tok_success)
+expect_charged_once "$charged" "a payment is charged"
+expect_refunded_once "$(create_refund "$charged" "smoke-$run-1-refund" 3000)" "part of a payment is refunded"
+
+unanswered=$(create_payment "smoke-$run-2" tok_timeout)
+expect_charged_once "$unanswered" "a payment is charged once when the gateway never answers"
+expect_refunded_once "$(create_refund "$unanswered" "smoke-$run-2-refund" 10000)" \
+  "a payment is refunded once when the gateway never answers"
 
 trap 'docker compose start worker' EXIT
 killed=$(create_payment "smoke-$run-3" tok_timeout)

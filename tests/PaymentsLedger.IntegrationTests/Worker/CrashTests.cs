@@ -61,7 +61,44 @@ public sealed class CrashTests(PostgresFixture postgres, RabbitMqFixture rabbitM
         await AssertChargedOnceAsync(paymentId);
     }
 
-    private async Task CrashAsync(Step step, Guid messageId, Guid paymentId)
+    [Theory]
+    [InlineData(Step.BeforeProcessingIsSaved)]
+    [InlineData(Step.AfterProcessingIsSaved)]
+    [InlineData(Step.BeforeTheGatewayIsCalled)]
+    [InlineData(Step.AfterTheGatewayAnswered)]
+    [InlineData(Step.BeforeTheResultIsSaved)]
+    [InlineData(Step.AfterTheResultIsSaved)]
+    public async Task Redelivery_finishes_the_refund(Step step)
+    {
+        var paymentId = await CreateSucceededPaymentAsync();
+        var (refundId, messageId) = await CreateRefundAsync(paymentId, 3_000);
+        await CrashAsync(step, worker => ProcessRefundAsync(worker, messageId, refundId));
+
+        await ProcessRefundAsync(BuildWorker(), messageId, refundId);
+
+        await AssertRefundedOnceAsync(paymentId, refundId);
+    }
+
+    [Theory]
+    [InlineData(Step.AfterProcessingIsSaved)]
+    [InlineData(Step.BeforeTheGatewayIsCalled)]
+    [InlineData(Step.AfterTheGatewayAnswered)]
+    [InlineData(Step.BeforeTheResultIsSaved)]
+    public async Task The_sweep_finishes_the_refund_when_the_message_is_gone(Step step)
+    {
+        var paymentId = await CreateSucceededPaymentAsync();
+        var (refundId, messageId) = await CreateRefundAsync(paymentId, 3_000);
+        await CrashAsync(step, worker => ProcessRefundAsync(worker, messageId, refundId));
+
+        await BuildWorker().Services.GetRequiredService<RecoverySweep>().RunOnceAsync(CancellationToken);
+
+        await AssertRefundedOnceAsync(paymentId, refundId);
+    }
+
+    private Task CrashAsync(Step step, Guid messageId, Guid paymentId) =>
+        CrashAsync(step, worker => ProcessAsync(worker, messageId, paymentId));
+
+    private async Task CrashAsync(Step step, Func<IHost, Task> process)
     {
         var worker = BuildWorker(CheckImmediately, services => services.ConfigureDbContext<PaymentsDbContext>(
             options => options.AddInterceptors(new CrashOnCommit(step))));
@@ -72,7 +109,7 @@ public sealed class CrashTests(PostgresFixture postgres, RabbitMqFixture rabbitM
             return Task.FromResult(response);
         };
 
-        await Assert.ThrowsAsync<SimulatedCrashException>(() => ProcessAsync(worker, messageId, paymentId));
+        await Assert.ThrowsAsync<SimulatedCrashException>(() => process(worker));
 
         Gateway.OnRequest = null;
         Gateway.OnResponse = null;

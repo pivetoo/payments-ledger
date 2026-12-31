@@ -6,6 +6,7 @@ using PaymentsLedger.Api.Auth;
 using PaymentsLedger.Api.Gateways;
 using PaymentsLedger.Api.Idempotency;
 using PaymentsLedger.Api.Payments;
+using PaymentsLedger.Api.Refunds;
 using PaymentsLedger.Infrastructure;
 using PaymentsLedger.Infrastructure.Gateways;
 
@@ -57,6 +58,7 @@ app.MapHealthChecks("/health/ready", new HealthCheckOptions
 app.MapOpenApi().AllowAnonymous();
 app.MapTokenEndpoint();
 app.MapPaymentEndpoints();
+app.MapRefundEndpoints();
 app.MapGatewayWebhooks();
 
 app.Run();

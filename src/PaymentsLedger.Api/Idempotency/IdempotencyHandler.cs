@@ -9,8 +9,14 @@ using PaymentsLedger.Infrastructure.Persistence;
 
 namespace PaymentsLedger.Api.Idempotency;
 
-/// <summary>What an accepted request created: where to find it and how to describe it.</summary>
-public sealed record AcceptedResource(string Location, object Body);
+/// <summary>What happened to a request that was valid on its own.</summary>
+public abstract record RequestOutcome;
+
+/// <summary>Something was created: where to find it and how to describe it.</summary>
+public sealed record AcceptedResource(string Location, object Body) : RequestOutcome;
+
+/// <summary>Nothing changes and nothing is stored, so the same key can be used again.</summary>
+public sealed record RejectedRequest(IResult Response) : RequestOutcome;
 
 /// <summary>Makes sure that repeating a request does not repeat its effect.</summary>
 public sealed class IdempotencyHandler(
@@ -37,7 +43,7 @@ public sealed class IdempotencyHandler(
     /// </param>
     public async Task<IResult> ExecuteAsync<TRequest>(
         Guid merchantId, string key, string operation, TRequest request,
-        Func<CancellationToken, Task<AcceptedResource>> create, CancellationToken cancellationToken)
+        Func<CancellationToken, Task<RequestOutcome>> create, CancellationToken cancellationToken)
     {
         var requestHash = Hash(operation, request);
 
@@ -72,7 +78,14 @@ public sealed class IdempotencyHandler(
                 .ExecuteDeleteAsync(cancellationToken);
         }
 
-        var resource = await create(cancellationToken);
+        var outcome = await create(cancellationToken);
+
+        if (outcome is not AcceptedResource resource)
+        {
+            // Leaving without a commit also undoes the removal of an expired key, which is harmless.
+            return ((RejectedRequest)outcome).Response;
+        }
+
         var newRecord = new IdempotencyRecord
         {
             MerchantId = merchantId,

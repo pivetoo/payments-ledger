@@ -4,15 +4,7 @@ using PaymentsLedger.Domain.Merchants;
 
 namespace PaymentsLedger.Domain.Payments;
 
-public enum PaymentStatus
-{
-    Pending = 1,
-    Processing,
-    Succeeded,
-    Failed
-}
-
-public sealed partial class Payment
+public sealed partial class Payment : GatewayOperation
 {
     /// <summary>999,999,999.99. Keeps every sum of payments far from the limits of a 64-bit integer.</summary>
     public const long MaxAmount = 99_999_999_999;
@@ -22,8 +14,6 @@ public sealed partial class Payment
     private Payment()
     {
     }
-
-    public Guid Id { get; private set; }
 
     public Guid MerchantId { get; private set; }
 
@@ -39,25 +29,16 @@ public sealed partial class Payment
 
     public string PaymentToken { get; private set; } = null!;
 
-    public PaymentStatus Status { get; private set; }
-
+    /// <summary>The sum of the refunds that succeeded.</summary>
     public long RefundedAmount { get; private set; }
+
+    /// <summary>The sum of the refunds without a final result.</summary>
+    public long RefundReservedAmount { get; private set; }
+
+    public long RefundableAmount => Amount - RefundedAmount - RefundReservedAmount;
 
     /// <summary>The gateway that handles this payment for its whole life.</summary>
     public string Provider { get; private set; } = null!;
-
-    /// <summary>The identifier assigned by the gateway. The reference sent to it is <see cref="Id"/>.</summary>
-    public string? GatewayReference { get; private set; }
-
-    public string? FailureCode { get; private set; }
-
-    /// <summary>When to ask the gateway again, while the result is not known.</summary>
-    public DateTimeOffset? NextCheckAt { get; private set; }
-
-    /// <summary>How many checks have been scheduled after the first one.</summary>
-    public int GatewayChecks { get; private set; }
-
-    public DateTimeOffset CreatedAt { get; private set; }
 
     public static Payment Create(
         Merchant merchant, long amount, Currency currency, string reference, string paymentToken, string provider,
@@ -85,55 +66,33 @@ public sealed partial class Payment
             Currency = currency,
             Reference = reference,
             PaymentToken = paymentToken,
-            Status = PaymentStatus.Pending,
             Provider = provider,
             CreatedAt = now
         };
     }
 
-    public void StartProcessing(DateTimeOffset nextCheckAt)
+    internal void ReserveRefund(long amount)
     {
-        MoveTo(PaymentStatus.Processing, from: PaymentStatus.Pending);
-        NextCheckAt = nextCheckAt;
-    }
-
-    /// <summary>Waits twice as long as the last time, up to a maximum.</summary>
-    public void ScheduleNextCheck(DateTimeOffset now, TimeSpan firstDelay, TimeSpan maxDelay)
-    {
-        if (Status != PaymentStatus.Processing)
+        if (Status != PaymentStatus.Succeeded)
         {
-            throw new InvalidOperationException($"Payment {Id} is {Status} and needs no check.");
+            throw new InvalidOperationException($"Payment {Id} is {Status} and cannot be refunded.");
         }
 
-        GatewayChecks++;
-        // The exponent is limited because the number of checks is not.
-        var delay = firstDelay * Math.Pow(2, Math.Min(GatewayChecks, 20));
-        NextCheckAt = now + (delay < maxDelay ? delay : maxDelay);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(amount);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(amount, RefundableAmount);
+        RefundReservedAmount += amount;
     }
 
-    public void Succeed(string gatewayReference)
+    internal void ConfirmRefund(long amount)
     {
-        MoveTo(PaymentStatus.Succeeded, from: PaymentStatus.Processing);
-        GatewayReference = gatewayReference;
-        NextCheckAt = null;
+        ReleaseRefund(amount);
+        RefundedAmount += amount;
     }
 
-    public void Fail(string? gatewayReference, string failureCode)
+    internal void ReleaseRefund(long amount)
     {
-        MoveTo(PaymentStatus.Failed, from: PaymentStatus.Processing);
-        GatewayReference = gatewayReference;
-        FailureCode = failureCode;
-        NextCheckAt = null;
-    }
-
-    private void MoveTo(PaymentStatus next, PaymentStatus from)
-    {
-        if (Status != from)
-        {
-            throw new InvalidPaymentTransitionException(Id, Status, next);
-        }
-
-        Status = next;
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(amount, RefundReservedAmount);
+        RefundReservedAmount -= amount;
     }
 
     public static bool IsValidReference(string? reference) =>
@@ -147,6 +106,3 @@ public sealed partial class Payment
     [GeneratedRegex(@"\Atok_[a-z_]{1,60}\z")]
     private static partial Regex TestToken();
 }
-
-public sealed class InvalidPaymentTransitionException(Guid paymentId, PaymentStatus current, PaymentStatus next)
-    : Exception($"Payment {paymentId} cannot move from {current} to {next}.");

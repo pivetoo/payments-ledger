@@ -6,16 +6,16 @@ using System.Threading.Channels;
 
 namespace FakeGateway;
 
-/// <summary>Tells the API about final charges, with a signed request. Does nothing when no URL is configured.</summary>
+/// <summary>Tells the API about final charges and refunds, with a signed request. Does nothing when no URL is configured.</summary>
 public sealed class Notifications(
     IHttpClientFactory httpClientFactory, IConfiguration configuration, ILogger<Notifications> logger)
     : BackgroundService
 {
     private const int MaxAttempts = 5;
 
-    private readonly Channel<Charge> _queue = Channel.CreateUnbounded<Charge>();
+    private readonly Channel<Operation> _queue = Channel.CreateUnbounded<Operation>();
 
-    public void Send(Charge charge) => _queue.Writer.TryWrite(charge);
+    public void Send(Operation operation) => _queue.Writer.TryWrite(operation);
 
     protected override Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -33,12 +33,12 @@ public sealed class Notifications(
 
         return Parallel.ForEachAsync(
             _queue.Reader.ReadAllAsync(stoppingToken), stoppingToken,
-            async (charge, cancellationToken) => await DeliverAsync(url, secret, charge, cancellationToken));
+            async (operation, cancellationToken) => await DeliverAsync(url, secret, operation, cancellationToken));
     }
 
-    private async Task DeliverAsync(string url, string secret, Charge charge, CancellationToken cancellationToken)
+    private async Task DeliverAsync(string url, string secret, Operation operation, CancellationToken cancellationToken)
     {
-        var body = JsonSerializer.Serialize(charge, JsonSerializerOptions);
+        var body = JsonSerializer.Serialize(operation, JsonSerializerOptions);
 
         for (var attempt = 1; attempt <= MaxAttempts; attempt++)
         {
@@ -58,13 +58,13 @@ public sealed class Notifications(
                     return;
                 }
 
-                logger.LogWarning("Notification of {Charge} was answered {Status}", charge.Id, (int)response.StatusCode);
+                logger.LogWarning("Notification of {Operation} was answered {Status}", operation.Id, (int)response.StatusCode);
             }
             catch (Exception exception) when (
                 exception is HttpRequestException
                 || (exception is OperationCanceledException && !cancellationToken.IsCancellationRequested))
             {
-                logger.LogWarning(exception, "Notification of {Charge} failed", charge.Id);
+                logger.LogWarning(exception, "Notification of {Operation} failed", operation.Id);
             }
 
             await Task.Delay(TimeSpan.FromSeconds(attempt), cancellationToken);

@@ -11,6 +11,8 @@ public abstract class RabbitMqService(IConnectionFactory connectionFactory, Work
 {
     protected WorkerOptions Options { get; } = options;
 
+    protected ILogger Logger { get; } = logger;
+
     /// <summary>Runs until the connection is no longer usable or the service stops.</summary>
     protected abstract Task RunAsync(IConnection connection, CancellationToken cancellationToken);
 
@@ -30,7 +32,7 @@ public abstract class RabbitMqService(IConnectionFactory connectionFactory, Work
             }
             catch (Exception exception)
             {
-                logger.LogWarning(exception, "{Service} was interrupted and will reconnect", GetType().Name);
+                Logger.LogWarning(exception, "{Service} was interrupted and will reconnect", GetType().Name);
             }
 
             await Task.Delay(Options.ReconnectDelay, stoppingToken).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
