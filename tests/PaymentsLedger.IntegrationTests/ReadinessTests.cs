@@ -29,4 +29,16 @@ public sealed class ReadinessTests : IAsyncLifetime
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
     }
+
+    [Fact]
+    public async Task Ready_returns_200_without_rabbitmq_because_events_wait_in_the_outbox()
+    {
+        await using var factory = new ApiFactory(_postgres.GetConnectionString(), "amqp://test:test@127.0.0.1:1");
+        using var client = factory.CreateClient();
+
+        var response = await client.GetAsync("/health/ready", TestContext.Current.CancellationToken);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("Degraded", await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
+    }
 }

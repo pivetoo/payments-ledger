@@ -88,7 +88,8 @@ The lock ends with the transaction, so a crash cannot leave a key stuck. Rejecte
 | The same message arrives twice | The second one has no effect |
 | The worker stops after the gateway approved | The message returns, and the worker asks the gateway before charging again |
 | The gateway times out or answers with an error | The payment stays in `processing`, because a timeout is not a decline |
-| A message cannot be read | It goes to the `payments.charge.dead` queue and does not block the others |
+| PostgreSQL is down | The message is tried again until it works, waiting longer each time |
+| A message cannot be read, or fails 5 times for another reason | It goes to the `payments.charge.dead` queue and does not block the others |
 
 The gateway receives the payment id as an idempotency key, so submitting twice cannot charge twice.
 

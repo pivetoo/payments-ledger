@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Npgsql;
 using PaymentsLedger.Infrastructure.Health;
 using PaymentsLedger.Infrastructure.Persistence;
@@ -38,7 +39,9 @@ public static class DependencyInjection
 
         services.AddHealthChecks()
             .AddCheck<PostgresHealthCheck>("postgres", tags: [ReadinessTag], timeout: HealthCheckTimeout)
-            .AddCheck<RabbitMqHealthCheck>("rabbitmq", tags: [ReadinessTag], timeout: HealthCheckTimeout);
+            // Only degraded: without RabbitMQ the API still accepts payments, and their events wait in the outbox.
+            .AddCheck<RabbitMqHealthCheck>(
+                "rabbitmq", HealthStatus.Degraded, tags: [ReadinessTag], timeout: HealthCheckTimeout);
 
         return services;
     }

@@ -87,13 +87,14 @@ public sealed class ChargeProcessor(
         await using var transaction = await context.Database.BeginTransactionAsync(cancellationToken);
         var payment = await LockPaymentAsync(paymentId, cancellationToken);
 
-        if (await IsProcessedAsync(messageId, cancellationToken))
-        {
-            return;
-        }
-
+        // Recorded even if another delivery of this message finished first: that one may have had no definite
+        // answer. The row lock and the payment status prevent recording a result twice.
         await RecordAsync(payment, result, cancellationToken);
-        MarkProcessed(messageId);
+
+        if (!await IsProcessedAsync(messageId, cancellationToken))
+        {
+            MarkProcessed(messageId);
+        }
 
         await context.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);

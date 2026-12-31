@@ -34,7 +34,8 @@ public static class Topology
             {
                 ["x-queue-type"] = "quorum",
                 ["x-dead-letter-exchange"] = DeadLetterExchange,
-                // RabbitMQ gives up after 20 deliveries by default. A long database outage must not lose charges.
+                // RabbitMQ gives up after 20 deliveries by default. The consumer decides instead,
+                // because a long database outage must not lose charges.
                 ["x-delivery-limit"] = -1
             },
             cancellationToken: cancellationToken);

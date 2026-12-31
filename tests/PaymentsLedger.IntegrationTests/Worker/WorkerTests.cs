@@ -138,6 +138,25 @@ public sealed class WorkerTests(PostgresFixture postgres, RabbitMqFixture rabbit
     }
 
     [Fact]
+    public async Task Messages_that_always_fail_are_set_aside_and_do_not_stall_the_queue()
+    {
+        const int failing = 10; // As many as the consumer handles at once.
+        for (var i = 0; i < failing; i++)
+        {
+            await MakePostingFailAsync((await CreatePaymentAsync()).PaymentId);
+        }
+
+        await StartWorkerAsync();
+        var healthy = await CreatePaymentAsync();
+
+        await WaitForStatusAsync(healthy.PaymentId, PaymentStatus.Succeeded);
+        await WaitUntilAsync(
+            async () => await CountMessagesAsync(Topology.DeadLetterQueue) == failing, "all failing messages set aside");
+        // One submission and four lookups for each failing payment, and one submission for the healthy one.
+        Assert.Equal((failing * 5) + 1, Gateway.Requests.Length);
+    }
+
+    [Fact]
     public async Task Expired_idempotency_keys_are_deleted()
     {
         await using (var context = CreateContext())

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using Microsoft.EntityFrameworkCore.Migrations;
 
 #nullable disable
@@ -82,6 +82,15 @@ namespace PaymentsLedger.Infrastructure.Persistence.Migrations
                 table: "outbox_messages",
                 column: "id",
                 filter: "published_at IS NULL");
+
+            // Payments created before the outbox existed have no event, and nothing else would ever charge them.
+            migrationBuilder.Sql(
+                """
+                INSERT INTO outbox_messages (id, type, payload, created_at, attempts)
+                SELECT gen_random_uuid(), 'payment.created', '{"payment_id":"' || id || '"}', now(), 0
+                FROM payments
+                WHERE status = 'pending';
+                """);
         }
 
         /// <inheritdoc />

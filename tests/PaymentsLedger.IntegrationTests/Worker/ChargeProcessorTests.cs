@@ -2,9 +2,7 @@ using System.Net.Http.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
-using PaymentsLedger.Domain.Ledger;
 using PaymentsLedger.Domain.Payments;
-using PaymentsLedger.Infrastructure.Persistence;
 using PaymentsLedger.Worker.Charges;
 
 namespace PaymentsLedger.IntegrationTests.Worker;
@@ -122,17 +120,29 @@ public sealed class ChargeProcessorTests(PostgresFixture postgres, RabbitMqFixtu
     }
 
     [Fact]
+    public async Task An_approval_counts_even_if_another_delivery_finished_first_without_an_answer()
+    {
+        var (paymentId, messageId) = await CreatePaymentAsync();
+        var worker = BuildWorker();
+        Gateway.OnResponse = async approval =>
+        {
+            Gateway.OnResponse = GatewayTraffic.ServerError;
+            await ProcessAsync(worker, messageId, paymentId);
+            return approval;
+        };
+
+        await ProcessAsync(worker, messageId, paymentId);
+
+        Assert.Equal(PaymentStatus.Succeeded, (await GetPaymentAsync(paymentId)).Status);
+        await AssertPostedOnceAsync(paymentId);
+        Assert.Equal(1, await CountInboxAsync());
+    }
+
+    [Fact]
     public async Task A_failure_while_posting_leaves_no_partial_state()
     {
         var (paymentId, messageId) = await CreatePaymentAsync();
-        await using (var context = CreateContext())
-        {
-            // Occupies the journal of this payment, so posting it again violates the unique constraint.
-            await new LedgerWriter(context).AddAsync(
-                [LedgerJournals.PaymentSucceeded(paymentId, MerchantId, 1, 0, Currency.USD, DateTimeOffset.UtcNow)],
-                CancellationToken);
-            await context.SaveChangesAsync(CancellationToken);
-        }
+        await MakePostingFailAsync(paymentId);
 
         await Assert.ThrowsAsync<DbUpdateException>(() => ProcessAsync(BuildWorker(), messageId, paymentId));
 
