@@ -37,6 +37,50 @@ public class PaymentTests
     public void Rejects_anything_that_is_not_a_test_token(string token) =>
         Assert.Throws<ArgumentException>(() => Create(token: token));
 
+    [Fact]
+    public void Moves_forward_from_pending_to_succeeded()
+    {
+        var payment = Create();
+
+        payment.StartProcessing(Now.AddMinutes(1));
+        Assert.Equal(PaymentStatus.Processing, payment.Status);
+        Assert.Equal(Now.AddMinutes(1), payment.NextCheckAt);
+
+        payment.Succeed("ch_1");
+        Assert.Equal(PaymentStatus.Succeeded, payment.Status);
+        Assert.Equal("ch_1", payment.GatewayReference);
+        Assert.Null(payment.NextCheckAt);
+    }
+
+    [Fact]
+    public void Moves_forward_from_pending_to_failed()
+    {
+        var payment = Create();
+
+        payment.StartProcessing(Now);
+        payment.Fail("ch_1", "card_declined");
+
+        Assert.Equal(PaymentStatus.Failed, payment.Status);
+        Assert.Equal("card_declined", payment.FailureCode);
+        Assert.Null(payment.NextCheckAt);
+    }
+
+    [Fact]
+    public void Never_skips_a_status_or_moves_back()
+    {
+        var pending = Create();
+        Assert.Throws<InvalidPaymentTransitionException>(() => pending.Succeed("ch_1"));
+        Assert.Throws<InvalidPaymentTransitionException>(() => pending.Fail("ch_1", "code"));
+
+        var succeeded = Create();
+        succeeded.StartProcessing(Now);
+        succeeded.Succeed("ch_1");
+        Assert.Throws<InvalidPaymentTransitionException>(() => succeeded.StartProcessing(Now));
+        Assert.Throws<InvalidPaymentTransitionException>(() => succeeded.Succeed("ch_1"));
+        Assert.Throws<InvalidPaymentTransitionException>(() => succeeded.Fail("ch_1", "code"));
+        Assert.Equal(PaymentStatus.Succeeded, succeeded.Status);
+    }
+
     private static Payment Create(long amount = 10_000, string token = "tok_success") =>
-        Payment.Create(Merchant, amount, Currency.BRL, "order-1", token, Now);
+        Payment.Create(Merchant, amount, Currency.BRL, "order-1", token, "fake", Now);
 }

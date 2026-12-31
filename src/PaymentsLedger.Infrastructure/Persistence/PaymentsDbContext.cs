@@ -3,6 +3,7 @@ using OpenIddict.EntityFrameworkCore.Models;
 using PaymentsLedger.Domain.Ledger;
 using PaymentsLedger.Domain.Merchants;
 using PaymentsLedger.Domain.Payments;
+using PaymentsLedger.Infrastructure.Messaging;
 
 namespace PaymentsLedger.Infrastructure.Persistence;
 
@@ -13,6 +14,10 @@ public sealed class PaymentsDbContext(DbContextOptions<PaymentsDbContext> option
     public DbSet<Payment> Payments => Set<Payment>();
 
     public DbSet<IdempotencyRecord> IdempotencyRecords => Set<IdempotencyRecord>();
+
+    public DbSet<OutboxMessage> OutboxMessages => Set<OutboxMessage>();
+
+    public DbSet<InboxMessage> InboxMessages => Set<InboxMessage>();
 
     public DbSet<LedgerAccountRow> LedgerAccounts => Set<LedgerAccountRow>();
 

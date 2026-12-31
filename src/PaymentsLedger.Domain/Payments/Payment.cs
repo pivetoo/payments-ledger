@@ -43,10 +43,22 @@ public sealed partial class Payment
 
     public long RefundedAmount { get; private set; }
 
+    /// <summary>The gateway that handles this payment for its whole life.</summary>
+    public string Provider { get; private set; } = null!;
+
+    /// <summary>The identifier assigned by the gateway. The reference sent to it is <see cref="Id"/>.</summary>
+    public string? GatewayReference { get; private set; }
+
+    public string? FailureCode { get; private set; }
+
+    /// <summary>When to ask the gateway again, while the result is not known.</summary>
+    public DateTimeOffset? NextCheckAt { get; private set; }
+
     public DateTimeOffset CreatedAt { get; private set; }
 
     public static Payment Create(
-        Merchant merchant, long amount, Currency currency, string reference, string paymentToken, DateTimeOffset now)
+        Merchant merchant, long amount, Currency currency, string reference, string paymentToken, string provider,
+        DateTimeOffset now)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(amount);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(amount, MaxAmount);
@@ -71,8 +83,40 @@ public sealed partial class Payment
             Reference = reference,
             PaymentToken = paymentToken,
             Status = PaymentStatus.Pending,
+            Provider = provider,
             CreatedAt = now
         };
+    }
+
+    public void StartProcessing(DateTimeOffset nextCheckAt)
+    {
+        MoveTo(PaymentStatus.Processing, from: PaymentStatus.Pending);
+        NextCheckAt = nextCheckAt;
+    }
+
+    public void Succeed(string gatewayReference)
+    {
+        MoveTo(PaymentStatus.Succeeded, from: PaymentStatus.Processing);
+        GatewayReference = gatewayReference;
+        NextCheckAt = null;
+    }
+
+    public void Fail(string? gatewayReference, string failureCode)
+    {
+        MoveTo(PaymentStatus.Failed, from: PaymentStatus.Processing);
+        GatewayReference = gatewayReference;
+        FailureCode = failureCode;
+        NextCheckAt = null;
+    }
+
+    private void MoveTo(PaymentStatus next, PaymentStatus from)
+    {
+        if (Status != from)
+        {
+            throw new InvalidPaymentTransitionException(Id, Status, next);
+        }
+
+        Status = next;
     }
 
     public static bool IsValidReference(string? reference) =>
@@ -86,3 +130,6 @@ public sealed partial class Payment
     [GeneratedRegex(@"\Atok_[a-z_]{1,60}\z")]
     private static partial Regex TestToken();
 }
+
+public sealed class InvalidPaymentTransitionException(Guid paymentId, PaymentStatus current, PaymentStatus next)
+    : Exception($"Payment {paymentId} cannot move from {current} to {next}.");

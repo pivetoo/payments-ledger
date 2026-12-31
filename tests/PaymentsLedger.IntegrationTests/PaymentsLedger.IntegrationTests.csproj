@@ -13,6 +13,8 @@
     <PackageReference Include="xunit.v3" />
   </ItemGroup>
   <ItemGroup>
+    <ProjectReference Include="../../src/FakeGateway/FakeGateway.csproj" />
     <ProjectReference Include="../../src/PaymentsLedger.Api/PaymentsLedger.Api.csproj" />
+    <ProjectReference Include="../../src/PaymentsLedger.Worker/PaymentsLedger.Worker.csproj" />
   </ItemGroup>
 </Project>

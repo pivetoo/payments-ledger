@@ -90,8 +90,13 @@ services:
       context: .
       args:
         PROJECT: PaymentsLedger.Worker
-    environment: *connections
-    depends_on: *dependencies
+    environment:
+      <<: *connections
+      Gateway__BaseUrl: http://fake-gateway:8080
+    depends_on:
+      <<: *dependencies
+      fake-gateway:
+        condition: service_healthy
 
   fake-gateway:
     build:

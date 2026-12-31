@@ -2,7 +2,7 @@
 
 A payments API built around a double-entry ledger, designed to stay correct when things fail: no duplicate charges, no lost cents, no lost events.
 
-**Status:** early development. Merchants can authenticate and create payments, and the double-entry ledger is in place. Payments stay `pending` for now: sending them to the gateway comes next. See the [design document](docs/specs/2026-12-30-payments-ledger-design.md) for what is being built and why.
+**Status:** early development. Payments are created, charged at a simulated gateway and posted to the ledger. Automatic recovery after gateway failures, refunds and webhooks come next. See the [design document](docs/specs/2026-12-30-payments-ledger-design.md) for what is being built and why.
 
 > This is a study project. It is not PCI certified and must not be used to process real payments.
 
@@ -52,9 +52,17 @@ curl -i http://localhost:8080/v1/payments \
 
 Run the second command again: the response is identical and no second payment is created. Change the amount and keep the key, and the API answers `422`.
 
+The payment starts as `pending` and is charged in the background. A moment later it is `succeeded`:
+
+```sh
+curl http://localhost:8080/v1/payments -H "Authorization: Bearer $TOKEN"
+```
+
+With the services running, `sh scripts/smoke-test.sh` checks this flow, including a payment created while RabbitMQ is stopped.
+
 The API description is at http://localhost:8080/openapi/v1.json.
 
-Tokens last one hour. Locally they are signed with a temporary key, so they stop working when the API restarts. Outside development the API requires HTTPS, a key in `Auth__SigningKeyPem` and its public address in `Auth__Issuer`.
+Tokens last one hour. Locally they are signed with a temporary key, so they stop working when the API restarts, unless `Auth__SigningKeyPem` is set. Outside development the API requires HTTPS, a key in `Auth__SigningKeyPem` and its public address in `Auth__Issuer`.
 
 ## How idempotency works
 
@@ -67,6 +75,24 @@ Each request takes a PostgreSQL advisory lock on the merchant and key, then stor
 | Same key, first request still running | `409` |
 
 The lock ends with the transaction, so a crash cannot leave a key stuck. Rejected requests are not stored, so they can be corrected and sent again with the same key. Keys expire after 24 hours.
+
+## How a payment is processed
+
+1. The API stores the payment and a `payment.created` event in one transaction. If RabbitMQ is down, the event waits in the database.
+2. The worker publishes the event and marks it as published only after RabbitMQ confirms it.
+3. The worker moves the payment to `processing`, then calls the gateway with no database transaction open.
+4. One transaction stores the final status, the ledger journal, the next event and the record that the message was handled.
+
+| Failure | Result |
+|---|---|
+| The same message arrives twice | The second one has no effect |
+| The worker stops after the gateway approved | The message returns, and the worker asks the gateway before charging again |
+| The gateway times out or answers with an error | The payment stays in `processing`, because a timeout is not a decline |
+| A message cannot be read | It goes to the `payments.charge.dead` queue and does not block the others |
+
+The gateway receives the payment id as an idempotency key, so submitting twice cannot charge twice.
+
+**Known limitation:** nothing yet resolves a payment that stays in `processing` after a gateway failure. A scheduled check is the next step.
 
 ## Test
 

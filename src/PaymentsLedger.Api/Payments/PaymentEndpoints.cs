@@ -5,6 +5,8 @@ using PaymentsLedger.Api.Auth;
 using PaymentsLedger.Api.Idempotency;
 using PaymentsLedger.Domain.Ledger;
 using PaymentsLedger.Domain.Payments;
+using PaymentsLedger.Infrastructure.Gateways;
+using PaymentsLedger.Infrastructure.Messaging;
 using PaymentsLedger.Infrastructure.Persistence;
 
 namespace PaymentsLedger.Api.Payments;
@@ -69,10 +71,14 @@ public static class PaymentEndpoints
         async Task<AcceptedResource> CreatePaymentAsync(CancellationToken token)
         {
             var merchant = await context.Merchants.SingleAsync(row => row.Id == merchantId, token);
+            var now = timeProvider.GetUtcNow();
             var payment = Payment.Create(
                 merchant, request.Amount!.Value, EnumText<Currency>.FromText(request.Currency!),
-                request.Reference!, request.PaymentToken!, timeProvider.GetUtcNow());
+                request.Reference!, request.PaymentToken!, FakeGatewayClient.Provider, now);
+
+            // Stored with the payment, so there is never a payment without its event or the opposite.
             context.Payments.Add(payment);
+            context.OutboxMessages.Add(OutboxMessage.For(PaymentEvent.Created(payment), now));
 
             return new AcceptedResource($"{BasePath}/{payment.Id}", PaymentResponse.From(payment));
         }

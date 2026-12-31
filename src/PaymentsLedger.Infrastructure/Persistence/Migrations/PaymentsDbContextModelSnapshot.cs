@@ -330,18 +330,35 @@ namespace PaymentsLedger.Infrastructure.Persistence.Migrations
                         .HasColumnType("text")
                         .HasColumnName("currency");
 
+                    b.Property<string>("FailureCode")
+                        .HasColumnType("text")
+                        .HasColumnName("failure_code");
+
                     b.Property<long>("FeeAmount")
                         .HasColumnType("bigint")
                         .HasColumnName("fee_amount");
+
+                    b.Property<string>("GatewayReference")
+                        .HasColumnType("text")
+                        .HasColumnName("gateway_reference");
 
                     b.Property<Guid>("MerchantId")
                         .HasColumnType("uuid")
                         .HasColumnName("merchant_id");
 
+                    b.Property<DateTimeOffset?>("NextCheckAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("next_check_at");
+
                     b.Property<string>("PaymentToken")
                         .IsRequired()
                         .HasColumnType("text")
                         .HasColumnName("payment_token");
+
+                    b.Property<string>("Provider")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("provider");
 
                     b.Property<string>("Reference")
                         .IsRequired()
@@ -363,6 +380,10 @@ namespace PaymentsLedger.Infrastructure.Persistence.Migrations
                     b.HasIndex("MerchantId", "Id")
                         .HasDatabaseName("ix_payments_merchant_id_id");
 
+                    b.HasIndex("Provider", "GatewayReference")
+                        .IsUnique()
+                        .HasDatabaseName("ix_payments_provider_gateway_reference");
+
                     b.ToTable("payments", null, t =>
                         {
                             t.HasCheckConstraint("ck_payments_amount", "amount > 0");
@@ -375,6 +396,68 @@ namespace PaymentsLedger.Infrastructure.Persistence.Migrations
 
                             t.HasCheckConstraint("ck_payments_status", "status IN ('pending', 'processing', 'succeeded', 'failed')");
                         });
+                });
+
+            modelBuilder.Entity("PaymentsLedger.Infrastructure.Messaging.InboxMessage", b =>
+                {
+                    b.Property<string>("Consumer")
+                        .HasColumnType("text")
+                        .HasColumnName("consumer");
+
+                    b.Property<Guid>("MessageId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("message_id");
+
+                    b.Property<DateTimeOffset>("ProcessedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("processed_at");
+
+                    b.HasKey("Consumer", "MessageId")
+                        .HasName("pk_inbox_messages");
+
+                    b.ToTable("inbox_messages", (string)null);
+                });
+
+            modelBuilder.Entity("PaymentsLedger.Infrastructure.Messaging.OutboxMessage", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<int>("Attempts")
+                        .HasColumnType("integer")
+                        .HasColumnName("attempts");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<string>("Payload")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("payload");
+
+                    b.Property<DateTimeOffset?>("PublishedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("published_at");
+
+                    b.Property<string>("TraceContext")
+                        .HasColumnType("text")
+                        .HasColumnName("trace_context");
+
+                    b.Property<string>("Type")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("type");
+
+                    b.HasKey("Id")
+                        .HasName("pk_outbox_messages");
+
+                    b.HasIndex("Id")
+                        .HasDatabaseName("ix_outbox_messages_unpublished")
+                        .HasFilter("published_at IS NULL");
+
+                    b.ToTable("outbox_messages", (string)null);
                 });
 
             modelBuilder.Entity("PaymentsLedger.Infrastructure.Persistence.IdempotencyRecord", b =>
@@ -412,6 +495,9 @@ namespace PaymentsLedger.Infrastructure.Persistence.Migrations
 
                     b.HasKey("MerchantId", "Key")
                         .HasName("pk_idempotency_keys");
+
+                    b.HasIndex("ExpiresAt")
+                        .HasDatabaseName("ix_idempotency_keys_expires_at");
 
                     b.ToTable("idempotency_keys", (string)null);
                 });
