@@ -1,10 +1,12 @@
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Npgsql;
 using PaymentsLedger.Infrastructure.Messaging;
 using PaymentsLedger.Worker.Messaging;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Events;
+using RabbitMQ.Client.Exceptions;
 
 namespace PaymentsLedger.Worker.Charges;
 
@@ -14,6 +16,8 @@ public sealed class ChargeConsumer(
     : RabbitMqService(connectionFactory, options, logger)
 {
     private const ushort Concurrency = 10;
+
+    private const int MaxFailures = 5;
 
     private static readonly TimeSpan MaxRetryDelay = TimeSpan.FromSeconds(30);
 
@@ -69,19 +73,43 @@ public sealed class ChargeConsumer(
             logger.LogError(exception, "Message {MessageId} is set aside", delivery.BasicProperties.MessageId);
             await channel.BasicRejectAsync(delivery.DeliveryTag, requeue: false, cancellationToken);
         }
+        catch (Exception exception) when (!IsTemporary(exception) && GetFailures(delivery) >= MaxFailures - 1)
+        {
+            // Trying forever would keep a consumer slot busy, and enough of these messages would stop the queue.
+            logger.LogError(
+                exception, "Message {MessageId} is set aside after {Attempts} attempts",
+                delivery.BasicProperties.MessageId, GetFailures(delivery) + 1);
+            await channel.BasicRejectAsync(delivery.DeliveryTag, requeue: false, cancellationToken);
+        }
         catch (Exception exception)
         {
-            var delay = GetRetryDelay(delivery);
+            var delay = GetRetryDelay(GetFailures(delivery));
             logger.LogError(
                 exception, "Message {MessageId} failed and returns to the queue in {Delay}",
                 delivery.BasicProperties.MessageId, delay);
 
             await Task.Delay(delay, cancellationToken).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-            if (channel.IsOpen)
+            if (channel.IsOpen && !cancellationToken.IsCancellationRequested)
             {
                 await channel.BasicNackAsync(delivery.DeliveryTag, multiple: false, requeue: true, cancellationToken);
             }
         }
+    }
+
+    /// <summary>Infrastructure problems end on their own, so they are retried without a limit.</summary>
+    private static bool IsTemporary(Exception exception)
+    {
+        for (var current = exception; current is not null; current = current.InnerException)
+        {
+            // Class 57 covers a server that is shutting down or starting, which Npgsql does not call transient.
+            if (current is NpgsqlException { IsTransient: true } or TimeoutException or RabbitMQClientException
+                || (current is PostgresException { SqlState: var state } && state.StartsWith("57", StringComparison.Ordinal)))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static bool TryRead(BasicDeliverEventArgs delivery, out Guid messageId, out Guid paymentId)
@@ -105,14 +133,22 @@ public sealed class ChargeConsumer(
         return paymentId != Guid.Empty;
     }
 
-    // Quorum queues count how many times a message has been returned.
-    private static TimeSpan GetRetryDelay(BasicDeliverEventArgs delivery)
+    // Which header counts returned messages depends on the RabbitMQ version. A new message has neither.
+    private static int GetFailures(BasicDeliverEventArgs delivery)
     {
-        object? header = null;
-        delivery.BasicProperties.Headers?.TryGetValue("x-delivery-count", out header);
-        var attempts = Math.Min(Convert.ToInt32(header ?? 0, CultureInfo.InvariantCulture), 10);
+        var headers = delivery.BasicProperties.Headers;
+        var count = headers?.TryGetValue("x-acquired-count", out var acquired) == true ? acquired
+            : headers?.TryGetValue("x-delivery-count", out var delivered) == true ? delivered
+            : 0;
 
-        return TimeSpan.FromSeconds(Math.Min(Math.Pow(2, attempts), MaxRetryDelay.TotalSeconds));
+        return Convert.ToInt32(count, CultureInfo.InvariantCulture);
+    }
+
+    private TimeSpan GetRetryDelay(int failures)
+    {
+        var delay = Options.FirstRetryDelay * Math.Pow(2, Math.Min(failures, 10));
+
+        return delay < MaxRetryDelay ? delay : MaxRetryDelay;
     }
 
     private sealed record PaymentReference(

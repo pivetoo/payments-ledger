@@ -13,6 +13,9 @@ public sealed class WorkerOptions
 
     public TimeSpan ReconnectDelay { get; init; } = TimeSpan.FromSeconds(2);
 
+    /// <summary>The wait before a failed message is tried again. It doubles each time, up to 30 seconds.</summary>
+    public TimeSpan FirstRetryDelay { get; init; } = TimeSpan.FromSeconds(1);
+
     public TimeSpan GatewayTimeout { get; init; } = TimeSpan.FromSeconds(10);
 
     /// <summary>How long a payment may stay in processing before the gateway is asked about it.</summary>

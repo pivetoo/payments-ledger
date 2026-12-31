@@ -68,7 +68,8 @@ public abstract class WorkerTestBase(PostgresFixture postgres, RabbitMqFixture r
             ["ConnectionStrings:RabbitMq"] = RabbitMqUri,
             ["Gateway:BaseUrl"] = "http://gateway",
             ["Worker:OutboxPollInterval"] = "00:00:00.050",
-            ["Worker:ReconnectDelay"] = "00:00:00.200"
+            ["Worker:ReconnectDelay"] = "00:00:00.200",
+            ["Worker:FirstRetryDelay"] = "00:00:00.100"
         });
         builder.Services.AddWorker(builder.Configuration);
         builder.Services.ConfigureHttpClientDefaults(client => client.ConfigurePrimaryHttpMessageHandler(() => Gateway));
@@ -101,6 +102,16 @@ public abstract class WorkerTestBase(PostgresFixture postgres, RabbitMqFixture r
     {
         await using var context = CreateContext();
         return await context.Payments.AsNoTracking().SingleAsync(payment => payment.Id == id, CancellationToken);
+    }
+
+    /// <summary>Occupies the journal of a payment, so posting it violates the unique constraint every time.</summary>
+    protected async Task MakePostingFailAsync(Guid paymentId)
+    {
+        await using var context = CreateContext();
+        await new LedgerWriter(context).AddAsync(
+            [LedgerJournals.PaymentSucceeded(paymentId, MerchantId, 1, 0, Currency.USD, DateTimeOffset.UtcNow)],
+            CancellationToken);
+        await context.SaveChangesAsync(CancellationToken);
     }
 
     protected Task WaitForStatusAsync(Guid paymentId, PaymentStatus status) => WaitUntilAsync(
@@ -138,7 +149,7 @@ public sealed class GatewayTraffic(HttpMessageHandler inner) : DelegatingHandler
     private readonly List<string> _requests = [];
 
     /// <summary>Runs after the gateway has answered and can replace the answer.</summary>
-    public Func<HttpResponseMessage, HttpResponseMessage>? OnResponse { get; set; }
+    public Func<HttpResponseMessage, Task<HttpResponseMessage>>? OnResponse { get; set; }
 
     public string[] Requests
     {
@@ -162,8 +173,9 @@ public sealed class GatewayTraffic(HttpMessageHandler inner) : DelegatingHandler
         }
 
         var response = await base.SendAsync(request, cancellationToken);
-        return OnResponse is null ? response : OnResponse(response);
+        return OnResponse is null ? response : await OnResponse(response);
     }
 
-    public static HttpResponseMessage ServerError(HttpResponseMessage _) => new(HttpStatusCode.InternalServerError);
+    public static Task<HttpResponseMessage> ServerError(HttpResponseMessage _) =>
+        Task.FromResult(new HttpResponseMessage(HttpStatusCode.InternalServerError));
 }
