@@ -1,21 +1,58 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
+using PaymentsLedger.Api;
+using PaymentsLedger.Api.Auth;
+using PaymentsLedger.Api.Idempotency;
+using PaymentsLedger.Api.Payments;
 using PaymentsLedger.Infrastructure;
 
 var builder = WebApplication.CreateBuilder(args);
+
+// The default request log includes the query string, where a client could have put a token by mistake.
+builder.Logging.AddFilter("Microsoft.AspNetCore.Hosting.Diagnostics", LogLevel.Warning);
+
 builder.Services.AddInfrastructure(builder.Configuration);
+builder.Services.AddMerchantAuthentication(builder.Configuration, builder.Environment);
+builder.Services.AddScoped<IdempotencyHandler>();
+builder.Services.AddProblemDetails();
+builder.Services.AddOpenApi();
+
+builder.Services.ConfigureHttpJsonOptions(options =>
+{
+    // Strict on purpose: a typo or a repeated field in a payment must not be silently ignored.
+    options.SerializerOptions.PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower;
+    options.SerializerOptions.PropertyNameCaseInsensitive = false;
+    options.SerializerOptions.NumberHandling = JsonNumberHandling.Strict;
+    options.SerializerOptions.UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow;
+    options.SerializerOptions.AllowDuplicateProperties = false;
+});
+
+// Development would otherwise throw on malformed requests instead of answering 400.
+builder.Services.Configure<RouteHandlerOptions>(options => options.ThrowOnBadRequest = false);
 
 var app = builder.Build();
 
 if (args is ["migrate"])
 {
     await app.Services.MigrateDatabaseAsync();
+    await app.Services.SeedMerchantsAsync();
     return;
 }
 
-app.MapHealthChecks("/health/live", new HealthCheckOptions { Predicate = _ => false });
+app.UseExceptionHandler(new ExceptionHandlerOptions { StatusCodeSelector = RequestErrors.GetStatusCode });
+app.UseStatusCodePages();
+app.UseAuthentication();
+app.UseAuthorization();
+
+app.MapHealthChecks("/health/live", new HealthCheckOptions { Predicate = _ => false }).AllowAnonymous();
 app.MapHealthChecks("/health/ready", new HealthCheckOptions
 {
     Predicate = check => check.Tags.Contains(DependencyInjection.ReadinessTag)
-});
+}).AllowAnonymous();
+
+app.MapOpenApi().AllowAnonymous();
+app.MapTokenEndpoint();
+app.MapPaymentEndpoints();
 
 app.Run();

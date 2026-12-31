@@ -50,7 +50,17 @@ services:
       args:
         PROJECT: PaymentsLedger.Api
     command: ["migrate"]
-    environment: *connections
+    environment:
+      <<: *connections
+      ASPNETCORE_ENVIRONMENT: Development
+      Seed__Merchants__0__Name: Acme
+      Seed__Merchants__0__ClientId: acme
+      Seed__Merchants__0__ClientSecret: ${ACME_CLIENT_SECRET:-local_only}
+      Seed__Merchants__0__FeeBps: 400
+      Seed__Merchants__1__Name: Globex
+      Seed__Merchants__1__ClientId: globex
+      Seed__Merchants__1__ClientSecret: ${GLOBEX_CLIENT_SECRET:-local_only}
+      Seed__Merchants__1__FeeBps: 250
     depends_on:
       postgres:
         condition: service_healthy
@@ -61,7 +71,11 @@ services:
       context: .
       args:
         PROJECT: PaymentsLedger.Api
-    environment: *connections
+    environment:
+      <<: *connections
+      # Allows plain HTTP and a temporary token signing key.
+      ASPNETCORE_ENVIRONMENT: Development
+      Auth__Issuer: http://localhost:8080/
     ports:
       - "127.0.0.1:8080:8080"
     depends_on: *dependencies

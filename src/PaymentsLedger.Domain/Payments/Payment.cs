@@ -34,7 +34,7 @@ public sealed partial class Payment
 
     public Currency Currency { get; private set; }
 
-    /// <summary>The merchant's own identifier. It does not have to be unique.</summary>
+    /// <summary>The merchant's own identifier. It is free text and does not have to be unique.</summary>
     public string Reference { get; private set; } = null!;
 
     public string PaymentToken { get; private set; } = null!;
@@ -80,9 +80,9 @@ public sealed partial class Payment
         && reference.Length <= MaxReferenceLength
         && !reference.Any(char.IsControl);
 
-    /// <summary>Accepting only test tokens guarantees that a real card number is never stored.</summary>
+    /// <summary>Tokens have no digits, so a card number can never be accepted as one.</summary>
     public static bool IsValidToken(string? token) => token is not null && TestToken().IsMatch(token);
 
-    [GeneratedRegex(@"\Atok_[a-z0-9_]{1,60}\z")]
+    [GeneratedRegex(@"\Atok_[a-z_]{1,60}\z")]
     private static partial Regex TestToken();
 }

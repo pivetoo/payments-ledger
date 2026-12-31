@@ -19,6 +19,12 @@ public static class EnumText<TEnum> where TEnum : struct, Enum
 
     public static TEnum FromText(string text) => Values[text];
 
+    public static bool TryFromText(string? text, out TEnum value)
+    {
+        value = default;
+        return text is not null && Values.TryGetValue(text, out value);
+    }
+
     /// <summary>A SQL condition that only accepts the known values.</summary>
     public static string CheckSql(string column) =>
         $"{column} IN ({string.Join(", ", Names.Values.Select(name => $"'{name}'"))})";

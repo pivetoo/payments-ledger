@@ -1,0 +1,122 @@
+using System.Security.Claims;
+using System.Security.Cryptography;
+using Microsoft.AspNetCore;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.IdentityModel.Tokens;
+using OpenIddict.Abstractions;
+using OpenIddict.Server.AspNetCore;
+using OpenIddict.Validation.AspNetCore;
+using PaymentsLedger.Infrastructure.Persistence;
+using static OpenIddict.Abstractions.OpenIddictConstants;
+using Scopes = PaymentsLedger.Api.Auth.Scopes;
+
+namespace PaymentsLedger.Api.Auth;
+
+public static class AuthenticationSetup
+{
+    private const string TokenPath = "/connect/token";
+
+    public static IServiceCollection AddMerchantAuthentication(
+        this IServiceCollection services, IConfiguration configuration, IHostEnvironment environment)
+    {
+        services.AddOpenIddict()
+            .AddCore(options => options.UseEntityFrameworkCore().UseDbContext<PaymentsDbContext>())
+            .AddServer(options =>
+            {
+                options.SetTokenEndpointUris(TokenPath)
+                    .AllowClientCredentialsFlow()
+                    .RegisterScopes(Scopes.PaymentsRead, Scopes.PaymentsWrite)
+                    .SetAccessTokenLifetime(TimeSpan.FromHours(1))
+                    .DisableAccessTokenEncryption()
+                    .DisableTokenStorage()
+                    // Required by OpenIddict, but only used for token types this API does not issue.
+                    .AddEphemeralEncryptionKey();
+
+                // Without a fixed issuer, a token would only be valid on the host name that issued it.
+                var issuer = configuration["Auth:Issuer"];
+                if (!string.IsNullOrWhiteSpace(issuer))
+                {
+                    options.SetIssuer(new Uri(issuer));
+                }
+                else if (!environment.IsDevelopment())
+                {
+                    throw new InvalidOperationException("Setting 'Auth:Issuer' is required outside development.");
+                }
+
+                var aspNetCore = options.UseAspNetCore().EnableTokenEndpointPassthrough();
+
+                if (environment.IsDevelopment())
+                {
+                    options.AddEphemeralSigningKey();
+                    aspNetCore.DisableTransportSecurityRequirement();
+                }
+                else
+                {
+                    options.AddSigningKey(LoadSigningKey(configuration));
+                }
+            })
+            .AddValidation(options =>
+            {
+                options.UseLocalServer();
+                // URLs end up in logs and browser histories, so tokens are only read from the header.
+                options.UseAspNetCore()
+                    .DisableAccessTokenExtractionFromQueryString()
+                    .DisableAccessTokenExtractionFromBodyForm();
+            });
+
+        services.AddAuthentication(OpenIddictValidationAspNetCoreDefaults.AuthenticationScheme);
+        services.AddAuthorizationBuilder()
+            // Endpoints are closed unless they explicitly allow anonymous access.
+            .SetFallbackPolicy(new AuthorizationPolicyBuilder().RequireAuthenticatedUser().Build())
+            .AddMerchantPolicy(Scopes.PaymentsRead)
+            .AddMerchantPolicy(Scopes.PaymentsWrite);
+
+        return services;
+    }
+
+    public static void MapTokenEndpoint(this IEndpointRouteBuilder endpoints) =>
+        endpoints.MapPost(TokenPath, IssueTokenAsync).AllowAnonymous().ExcludeFromDescription();
+
+    private static AuthorizationBuilder AddMerchantPolicy(this AuthorizationBuilder builder, string scope) =>
+        builder.AddPolicy(scope, policy => policy
+            .RequireAuthenticatedUser()
+            .RequireClaim(MerchantClaims.MerchantId)
+            .RequireAssertion(context => context.User.HasScope(scope)));
+
+    // OpenIddict has already validated the client, its secret and the requested scopes.
+    private static async Task<IResult> IssueTokenAsync(
+        HttpContext httpContext, IOpenIddictApplicationManager applications, CancellationToken cancellationToken)
+    {
+        var request = httpContext.GetOpenIddictServerRequest()
+            ?? throw new InvalidOperationException("The OpenID Connect request is not available.");
+        var application = await applications.FindByClientIdAsync(request.ClientId!, cancellationToken)
+            ?? throw new InvalidOperationException("The client no longer exists.");
+        var properties = await applications.GetPropertiesAsync(application, cancellationToken);
+
+        var identity = new ClaimsIdentity(
+            TokenValidationParameters.DefaultAuthenticationType, Claims.Name, Claims.Role);
+        identity.SetClaim(Claims.Subject, request.ClientId);
+        identity.SetClaim(MerchantClaims.MerchantId, properties[MerchantClaims.MerchantId].GetString());
+        identity.SetScopes(request.GetScopes());
+        identity.SetDestinations(_ => [Destinations.AccessToken]);
+
+        return Results.SignIn(
+            new ClaimsPrincipal(identity),
+            authenticationScheme: OpenIddictServerAspNetCoreDefaults.AuthenticationScheme);
+    }
+
+    private static RsaSecurityKey LoadSigningKey(IConfiguration configuration)
+    {
+        const string setting = "Auth:SigningKeyPem";
+        var pem = configuration[setting];
+
+        if (string.IsNullOrWhiteSpace(pem))
+        {
+            throw new InvalidOperationException($"Setting '{setting}' is required outside development.");
+        }
+
+        var rsa = RSA.Create();
+        rsa.ImportFromPem(pem);
+        return new RsaSecurityKey(rsa);
+    }
+}
