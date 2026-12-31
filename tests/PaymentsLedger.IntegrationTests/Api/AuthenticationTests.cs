@@ -62,7 +62,8 @@ public sealed class AuthenticationTests(PostgresFixture postgres) : ApiTestBase(
     public async Task Outside_development_the_signing_key_and_issuer_are_required(
         string missing, string presentKey, string presentValue)
     {
-        await using var factory = CreateFactory(("environment", "Production"), (presentKey, presentValue));
+        await using var factory = CreateFactory(
+            ("environment", "Production"), (missing, ""), (presentKey, presentValue));
 
         var exception = Assert.ThrowsAny<Exception>(() => factory.CreateClient());
 
