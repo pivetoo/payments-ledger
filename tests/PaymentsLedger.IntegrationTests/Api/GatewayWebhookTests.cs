@@ -132,6 +132,25 @@ public sealed class GatewayWebhookTests(PostgresFixture postgres) : ApiTestBase(
     }
 
     [Fact]
+    public async Task Rejects_a_large_body()
+    {
+        // The in-memory test server does not apply request size limits.
+        await using var factory = CreateFactory();
+        factory.UseKestrel(0);
+        using var client = factory.CreateClient();
+        var body = Approved(Guid.NewGuid()) + new string(' ', 20 * 1024);
+        using var request = new HttpRequestMessage(HttpMethod.Post, Route)
+        {
+            Content = new StringContent(body, Encoding.UTF8, "application/json")
+        };
+        request.Headers.TryAddWithoutValidation("Gateway-Signature", Sign(body, DateTimeOffset.UtcNow));
+
+        using var response = await client.SendAsync(request, CancellationToken);
+
+        Assert.Equal(HttpStatusCode.RequestEntityTooLarge, response.StatusCode);
+    }
+
+    [Fact]
     public async Task The_api_does_not_start_without_the_secret()
     {
         await using var factory = CreateFactory(("Gateway:WebhookSecret", ""));

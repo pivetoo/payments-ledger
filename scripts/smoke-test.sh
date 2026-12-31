@@ -1,7 +1,7 @@
 #!/bin/sh
 # Checks the running Compose services from the outside: payments are charged once and never lost, even when
 # the gateway does not answer, the worker is killed or RabbitMQ is stopped.
-# Start the services with FIRST_CHECK_DELAY=00:00:05 to avoid waiting a minute for the first recovery check.
+# Start the services with FIRST_CHECK_DELAY=00:00:15 to avoid waiting a minute for the first recovery check.
 set -eu
 
 fail() {

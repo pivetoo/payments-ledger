@@ -25,7 +25,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
-      FIRST_CHECK_DELAY: "00:00:05"
+      FIRST_CHECK_DELAY: "00:00:15"
     steps:
       - uses: actions/checkout@v7
       - run: docker compose up --build --detach --wait --wait-timeout 180

@@ -58,7 +58,7 @@ The payment starts as `pending` and is charged in the background. A moment later
 curl http://localhost:8080/v1/payments -H "Authorization: Bearer $TOKEN"
 ```
 
-With the services running, `sh scripts/smoke-test.sh` checks this flow, including a gateway that never answers, a worker killed after the gateway charged and a payment created while RabbitMQ is stopped. Start the services with `FIRST_CHECK_DELAY=00:00:05` to make it faster.
+With the services running, `sh scripts/smoke-test.sh` checks this flow, including a gateway that never answers, a worker killed after the gateway charged and a payment created while RabbitMQ is stopped. Start the services with `FIRST_CHECK_DELAY=00:00:15` to make it faster.
 
 The API description is at http://localhost:8080/openapi/v1.json.
 

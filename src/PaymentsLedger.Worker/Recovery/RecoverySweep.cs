@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using PaymentsLedger.Domain.Payments;
+using PaymentsLedger.Infrastructure.Gateways;
 using PaymentsLedger.Infrastructure.Payments;
 using PaymentsLedger.Infrastructure.Persistence;
 using PaymentsLedger.Worker.Charges;
@@ -14,7 +15,8 @@ public sealed class RecoverySweep(
     IServiceScopeFactory scopeFactory, TimeProvider timeProvider, WorkerOptions options, ILogger<RecoverySweep> logger)
     : BackgroundService
 {
-    private const int BatchSize = 50;
+    // Small, so that a gateway that does not answer cannot hold a batch until its next check is due.
+    private const int BatchSize = 10;
     private const int Concurrency = 5;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -25,7 +27,10 @@ public sealed class RecoverySweep(
         {
             try
             {
-                await RunOnceAsync(stoppingToken);
+                while (await RunOnceAsync(stoppingToken) == BatchSize)
+                {
+                    // A full batch means there may be more to check.
+                }
             }
             catch (Exception exception) when (!stoppingToken.IsCancellationRequested)
             {
@@ -34,13 +39,19 @@ public sealed class RecoverySweep(
         }
     }
 
-    /// <summary>Checks the payments that are due now.</summary>
-    public async Task RunOnceAsync(CancellationToken cancellationToken) =>
+    /// <summary>Checks one batch of the payments that are due now, and returns how many there were.</summary>
+    public async Task<int> RunOnceAsync(CancellationToken cancellationToken)
+    {
+        var charges = await ClaimAsync(cancellationToken);
         await Parallel.ForEachAsync(
-            await ClaimAsync(cancellationToken),
+            charges,
             new ParallelOptions { MaxDegreeOfParallelism = Concurrency, CancellationToken = cancellationToken },
             async (charge, token) => await CheckAsync(charge, token));
 
+        return charges.Count;
+    }
+
+    // Only this gateway's payments: another one would not know the charge, and submitting it would charge twice.
     // Scheduling the next check before asking the gateway keeps other workers away from the same payments,
     // and a crash after this point only delays the check.
     private async Task<List<GatewayCharge>> ClaimAsync(CancellationToken cancellationToken)
@@ -53,7 +64,7 @@ public sealed class RecoverySweep(
         var payments = await context.Payments.FromSql(
             $"""
             SELECT * FROM payments
-            WHERE status = 'processing' AND next_check_at <= {now}
+            WHERE status = 'processing' AND next_check_at <= {now} AND provider = {FakeGatewayClient.Provider}
             ORDER BY next_check_at
             LIMIT {BatchSize}
             FOR UPDATE SKIP LOCKED

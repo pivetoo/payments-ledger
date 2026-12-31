@@ -9,10 +9,11 @@ namespace PaymentsLedger.IntegrationTests.Worker;
 public sealed class RecoveryTests(PostgresFixture postgres, RabbitMqFixture rabbitMq)
     : WorkerTestBase(postgres, rabbitMq)
 {
+    // The first check comes well after the timeout, as in production.
     private static readonly Dictionary<string, string?> Fast = new()
     {
-        ["Worker:GatewayTimeout"] = "00:00:01",
-        ["Worker:FirstCheckDelay"] = "00:00:00.200",
+        ["Worker:GatewayTimeout"] = "00:00:00.500",
+        ["Worker:FirstCheckDelay"] = "00:00:02",
         ["Worker:SweepInterval"] = "00:00:00.100"
     };
 
@@ -158,6 +159,36 @@ public sealed class RecoveryTests(PostgresFixture postgres, RabbitMqFixture rabb
         await WaitUntilAsync(() => Task.FromResult(Notifications.Length == 2), "two notifications");
         Assert.Equal([204, 204], Notifications);
         await AssertChargedOnceAsync(paymentId);
+    }
+
+    [Fact]
+    public async Task A_notification_that_times_out_is_sent_again()
+    {
+        await using var api = new ApiFactory(ConnectionString, RabbitMqUri);
+        SendNotificationsTo(api, firstTimesOut: true);
+        Gateway.OnResponse = GatewayTraffic.ServerError;
+        await StartWorkerAsync();
+
+        var (paymentId, _) = await CreatePaymentAsync();
+
+        await WaitForStatusAsync(paymentId, PaymentStatus.Succeeded);
+        await AssertChargedOnceAsync(paymentId);
+    }
+
+    [Fact]
+    public async Task Payments_of_another_provider_are_left_alone()
+    {
+        var (paymentId, messageId) = await CreatePaymentAsync();
+        Gateway.OnResponse = GatewayTraffic.ServerError;
+        var worker = BuildWorker(CheckImmediately);
+        await ProcessAsync(worker, messageId, paymentId);
+        await using var context = CreateContext();
+        await context.Database.ExecuteSqlAsync($"UPDATE payments SET provider = 'other'", CancellationToken);
+        var requests = Gateway.Requests.Length;
+
+        await worker.Services.GetRequiredService<RecoverySweep>().RunOnceAsync(CancellationToken);
+
+        Assert.Equal(requests, Gateway.Requests.Length);
     }
 
     private async Task AssertChargedOnceAsync(Guid paymentId)
