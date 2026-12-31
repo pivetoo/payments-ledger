@@ -156,6 +156,22 @@ public sealed class GatewayWebhookTests(PostgresFixture postgres) : ApiTestBase(
     }
 
     [Fact]
+    public async Task Rejects_results_for_operations_of_another_provider()
+    {
+        var paymentId = await CreatePaymentAsync();
+        await NotifyAsync(Approved(paymentId));
+        await using var context = CreateContext();
+        var refund = Refund.Create(await context.Payments.SingleAsync(CancellationToken), 1_000, DateTimeOffset.UtcNow);
+        refund.StartProcessing(DateTimeOffset.UtcNow.AddMinutes(1));
+        context.Refunds.Add(refund);
+        await context.SaveChangesAsync(CancellationToken);
+        await context.Database.ExecuteSqlAsync($"UPDATE payments SET provider = 'other'", CancellationToken);
+
+        Assert.Equal(HttpStatusCode.NotFound, await NotifyAsync(Approved(paymentId)));
+        Assert.Equal(HttpStatusCode.NotFound, await NotifyAsync(Approved(refund.Id, "re_1")));
+    }
+
+    [Fact]
     public async Task A_payment_that_was_never_submitted_is_not_changed()
     {
         var id = await CreatePaymentAsync(submitted: false);

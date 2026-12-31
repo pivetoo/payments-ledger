@@ -58,7 +58,7 @@ The payment starts as `pending` and is charged in the background. A moment later
 curl http://localhost:8080/v1/payments -H "Authorization: Bearer $TOKEN"
 ```
 
-To refund part of it, use the payment's `id`. Leave `amount` out to refund everything that remains:
+To refund part of it, use the payment's `id`. Send `{}` to refund everything that remains:
 
 ```sh
 curl -i http://localhost:8080/v1/payments/<id>/refunds \
@@ -167,6 +167,8 @@ dotnet ef migrations add <Name> -p src/PaymentsLedger.Infrastructure -s src/Paym
 ```
 
 `docker compose up` applies pending migrations before starting the API and the worker.
+
+When updating the services one by one, update the worker before the API. An older worker does not know the events of a newer API and would discard them.
 
 ## Structure
 

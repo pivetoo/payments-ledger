@@ -108,7 +108,7 @@ public sealed class WorkerTests(PostgresFixture postgres, RabbitMqFixture rabbit
         await WaitForStatusAsync(paymentId, PaymentStatus.Succeeded);
         var requests = Gateway.Requests.Length;
 
-        await PublishAsync(messageId.ToString(), $$"""{"payment_id":"{{paymentId}}"}""");
+        await PublishAsync(PaymentEvent.CreatedType, messageId.ToString(), $$"""{"payment_id":"{{paymentId}}"}""");
         var next = await CreatePaymentAsync();
         await WaitForStatusAsync(next.PaymentId, PaymentStatus.Succeeded);
         await WaitUntilAsync(async () => await CountMessagesAsync(Topology.ChargeQueue) == 0, "empty queue");
@@ -130,7 +130,7 @@ public sealed class WorkerTests(PostgresFixture postgres, RabbitMqFixture rabbit
         var first = await CreatePaymentAsync();
         await WaitForStatusAsync(first.PaymentId, PaymentStatus.Succeeded);
 
-        await PublishAsync(messageId, body);
+        await PublishAsync(PaymentEvent.CreatedType, messageId, body);
 
         await WaitUntilAsync(async () => await CountMessagesAsync(Topology.DeadLetterQueue) == 1, "dead letter");
         var next = await CreatePaymentAsync();
@@ -211,24 +211,5 @@ public sealed class WorkerTests(PostgresFixture postgres, RabbitMqFixture rabbit
         await using var context = CreateContext();
         return await context.OutboxMessages.AnyAsync(
             row => row.Id == messageId && row.PublishedAt != null, CancellationToken);
-    }
-
-    private Task<IConnection> ConnectAsync() =>
-        new ConnectionFactory { Uri = new Uri(RabbitMqUri) }.CreateConnectionAsync(CancellationToken);
-
-    private async Task PublishAsync(string messageId, string body)
-    {
-        await using var connection = await ConnectAsync();
-        await using var channel = await connection.CreateChannelAsync(
-            new CreateChannelOptions(true, true), CancellationToken);
-        await channel.BasicPublishAsync(Topology.Exchange, PaymentEvent.CreatedType, mandatory: true,
-            new BasicProperties { MessageId = messageId }, Encoding.UTF8.GetBytes(body), CancellationToken);
-    }
-
-    private async Task<uint> CountMessagesAsync(string queue)
-    {
-        await using var connection = await ConnectAsync();
-        await using var channel = await connection.CreateChannelAsync(cancellationToken: CancellationToken);
-        return await channel.MessageCountAsync(queue, CancellationToken);
     }
 }

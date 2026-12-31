@@ -34,18 +34,14 @@ public sealed class RefundsTests(PostgresFixture postgres) : ApiTestBase(postgre
         Assert.Equal($$"""{"payment_id":"{{paymentId}}","refund_id":"{{refundId}}"}""", message.Payload);
     }
 
-    [Theory]
-    [InlineData("{}")]
-    [InlineData("")]
-    public async Task Without_an_amount_everything_that_remains_is_refunded(string body)
+    [Fact]
+    public async Task Without_an_amount_everything_that_remains_is_refunded()
     {
         var paymentId = await CreatePaymentAsync();
         using var client = await CreateClientAsync();
         (await PostRefundAsync(client, paymentId, "first", new { amount = 3_000 })).EnsureSuccessStatusCode();
-        using var content = new StringContent(body);
-        content.Headers.ContentType = body.Length == 0 ? null : new MediaTypeHeaderValue("application/json");
 
-        using var response = await PostRefundAsync(client, paymentId, "second", content);
+        using var response = await PostRefundAsync(client, paymentId, "second", new { });
 
         Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
         Assert.Equal(7_000, (await ReadJsonAsync(response)).GetProperty("amount").GetInt64());
@@ -142,6 +138,9 @@ public sealed class RefundsTests(PostgresFixture postgres) : ApiTestBase(postgre
     [InlineData("""{"amount": 100000000000}""")]
     [InlineData("""{"amonut": 100}""")]
     [InlineData("[]")]
+    [InlineData("")]
+    [InlineData("null")]
+    [InlineData("""{"amount": null}""")]
     public async Task Rejects_invalid_bodies(string json)
     {
         var paymentId = await CreatePaymentAsync();

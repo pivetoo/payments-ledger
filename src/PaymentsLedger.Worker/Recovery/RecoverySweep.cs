@@ -25,16 +25,9 @@ public sealed class RecoverySweep(
 
         while (await timer.WaitForNextTickAsync(stoppingToken))
         {
-            try
+            while (await RunOnceAsync(stoppingToken))
             {
-                while (await RunOnceAsync(stoppingToken))
-                {
-                    // There may be more to check.
-                }
-            }
-            catch (Exception exception) when (!stoppingToken.IsCancellationRequested)
-            {
-                logger.LogError(exception, "The recovery sweep failed and will run again");
+                // There may be more to check.
             }
         }
     }
@@ -43,14 +36,31 @@ public sealed class RecoverySweep(
     /// <returns>True if a batch was full, so there may be more.</returns>
     public async Task<bool> RunOnceAsync(CancellationToken cancellationToken)
     {
-        var charges = await ClaimPaymentsAsync(cancellationToken);
-        var refunds = await ClaimRefundsAsync(cancellationToken);
-        await Parallel.ForEachAsync(
-            charges.Concat(refunds),
-            new ParallelOptions { MaxDegreeOfParallelism = Concurrency, CancellationToken = cancellationToken },
-            async (request, token) => await CheckAsync(request, token));
+        // One after the other, so that a problem with refunds cannot hold back payments already claimed.
+        var morePayments = await CheckBatchAsync(ClaimPaymentsAsync, cancellationToken);
+        var moreRefunds = await CheckBatchAsync(ClaimRefundsAsync, cancellationToken);
 
-        return charges.Count == BatchSize || refunds.Count == BatchSize;
+        return morePayments || moreRefunds;
+    }
+
+    private async Task<bool> CheckBatchAsync(
+        Func<CancellationToken, Task<List<GatewayRequest>>> claim, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var requests = await claim(cancellationToken);
+            await Parallel.ForEachAsync(
+                requests,
+                new ParallelOptions { MaxDegreeOfParallelism = Concurrency, CancellationToken = cancellationToken },
+                async (request, token) => await CheckAsync(request, token));
+
+            return requests.Count == BatchSize;
+        }
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            logger.LogError(exception, "The recovery sweep failed and will run again");
+            return false;
+        }
     }
 
     // Only this gateway's operations: another one would not know them, and submitting them would charge twice.

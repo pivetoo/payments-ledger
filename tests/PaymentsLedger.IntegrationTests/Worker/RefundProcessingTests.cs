@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using PaymentsLedger.Domain.Payments;
+using PaymentsLedger.Infrastructure.Messaging;
 using PaymentsLedger.Worker.Recovery;
 
 namespace PaymentsLedger.IntegrationTests.Worker;
@@ -126,6 +127,7 @@ public sealed class RefundProcessingTests(PostgresFixture postgres, RabbitMqFixt
         await using var api = new ApiFactory(ConnectionString, RabbitMqUri);
         await StartWorkerAsync();
         var paymentId = await CreateSucceededPaymentAsync("tok_duplicate_webhook");
+        await WaitUntilAsync(() => Task.FromResult(NotificationsReceived == 2), "notifications of the charge");
         SendNotificationsTo(api);
         Gateway.OnResponse = GatewayTraffic.ServerError;
 
@@ -135,6 +137,57 @@ public sealed class RefundProcessingTests(PostgresFixture postgres, RabbitMqFixt
         await WaitUntilAsync(() => Task.FromResult(Notifications.Length == 2), "two notifications");
         Assert.Equal([204, 204], Notifications);
         await AssertRefundedOnceAsync(paymentId, refundId);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_refund_message_that_cannot_be_processed_is_set_aside(bool readable)
+    {
+        await StartWorkerAsync();
+        var paymentId = await CreateSucceededPaymentAsync();
+        var body = readable ? $$"""{"payment_id":"{{paymentId}}","refund_id":"{{Guid.NewGuid()}}"}""" : "{}";
+
+        await PublishAsync(PaymentEvent.RefundCreatedType, Guid.NewGuid().ToString(), body);
+
+        await WaitUntilAsync(
+            async () => await CountMessagesAsync(Topology.RefundDeadLetterQueue) == 1, "dead letter");
+        Assert.Equal(0u, await CountMessagesAsync(Topology.DeadLetterQueue));
+        var (refundId, _) = await CreateRefundAsync(paymentId, 3_000);
+        await WaitForRefundAsync(refundId, PaymentStatus.Succeeded);
+    }
+
+    [Fact]
+    public async Task Refunds_of_another_provider_are_left_alone()
+    {
+        var paymentId = await CreateSucceededPaymentAsync();
+        var (refundId, messageId) = await CreateRefundAsync(paymentId, 3_000);
+        Gateway.OnResponse = GatewayTraffic.ServerError;
+        var worker = BuildWorker(new Dictionary<string, string?> { ["Worker:FirstCheckDelay"] = "00:00:00" });
+        await ProcessRefundAsync(worker, messageId, refundId);
+        await using var context = CreateContext();
+        await context.Database.ExecuteSqlAsync($"UPDATE payments SET provider = 'other'", CancellationToken);
+        var requests = Gateway.Requests.Length;
+
+        await worker.Services.GetRequiredService<RecoverySweep>().RunOnceAsync(CancellationToken);
+
+        Assert.Equal(requests, Gateway.Requests.Length);
+    }
+
+    [Fact]
+    public async Task Payments_are_checked_even_when_refunds_cannot_be_read()
+    {
+        var (paymentId, messageId) = await CreatePaymentAsync();
+        Gateway.OnResponse = GatewayTraffic.ServerError;
+        var worker = BuildWorker(new Dictionary<string, string?> { ["Worker:FirstCheckDelay"] = "00:00:00" });
+        await ProcessAsync(worker, messageId, paymentId);
+        Gateway.OnResponse = null;
+        await using var context = CreateContext();
+        await context.Database.ExecuteSqlAsync($"ALTER TABLE refunds RENAME TO unavailable", CancellationToken);
+
+        await worker.Services.GetRequiredService<RecoverySweep>().RunOnceAsync(CancellationToken);
+
+        Assert.Equal(PaymentStatus.Succeeded, (await GetPaymentAsync(paymentId)).Status);
     }
 
     [Fact]
