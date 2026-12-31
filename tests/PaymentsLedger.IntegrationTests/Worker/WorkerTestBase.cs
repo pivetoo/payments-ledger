@@ -68,8 +68,11 @@ public abstract class WorkerTestBase(PostgresFixture postgres, RabbitMqFixture r
     /// <summary>The API's answers to the gateway's notifications, which are lost unless an API is connected.</summary>
     protected int[] Notifications => [.. _notifications.Answers];
 
-    protected void SendNotificationsTo(ApiFactory api) => _notifications.Api = new HttpMessageInvoker(
-        api.Server.CreateHandler());
+    protected void SendNotificationsTo(ApiFactory api, bool firstTimesOut = false)
+    {
+        _notifications.TimeOutNext = firstTimesOut;
+        _notifications.Api = new HttpMessageInvoker(api.Server.CreateHandler());
+    }
 
     protected PaymentsDbContext CreateContext() => PostgresFixture.CreateContext(ConnectionString);
 
@@ -223,6 +226,8 @@ public sealed class NotificationTraffic : HttpMessageHandler
 {
     public HttpMessageInvoker? Api { get; set; }
 
+    public bool TimeOutNext { get; set; }
+
     public ConcurrentQueue<int> Answers { get; } = new();
 
     protected override async Task<HttpResponseMessage> SendAsync(
@@ -231,6 +236,12 @@ public sealed class NotificationTraffic : HttpMessageHandler
         if (Api is null)
         {
             return new HttpResponseMessage(HttpStatusCode.NoContent);
+        }
+
+        if (TimeOutNext)
+        {
+            TimeOutNext = false;
+            throw new TaskCanceledException("Simulated HttpClient timeout.");
         }
 
         var response = await Api.SendAsync(request, cancellationToken);

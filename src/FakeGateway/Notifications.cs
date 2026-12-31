@@ -45,6 +45,7 @@ public sealed class Notifications(
             try
             {
                 using var client = httpClientFactory.CreateClient();
+                client.Timeout = TimeSpan.FromSeconds(10);
                 using var request = new HttpRequestMessage(HttpMethod.Post, url)
                 {
                     Content = new StringContent(body, Encoding.UTF8, "application/json")
@@ -59,7 +60,9 @@ public sealed class Notifications(
 
                 logger.LogWarning("Notification of {Charge} was answered {Status}", charge.Id, (int)response.StatusCode);
             }
-            catch (HttpRequestException exception)
+            catch (Exception exception) when (
+                exception is HttpRequestException
+                || (exception is OperationCanceledException && !cancellationToken.IsCancellationRequested))
             {
                 logger.LogWarning(exception, "Notification of {Charge} failed", charge.Id);
             }
