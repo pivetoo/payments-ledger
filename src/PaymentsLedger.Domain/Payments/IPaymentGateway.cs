@@ -11,9 +11,20 @@ public interface IPaymentGateway
     Task<GatewayResult> ChargeAsync(GatewayCharge charge, CancellationToken cancellationToken);
 
     Task<GatewayResult> FindChargeAsync(Guid reference, CancellationToken cancellationToken);
+
+    /// <summary>Checks who sent a notification and reads it.</summary>
+    GatewayWebhook ReadWebhook(string? signature, ReadOnlySpan<byte> body);
 }
 
-public sealed record GatewayCharge(Guid Reference, long Amount, Currency Currency, string PaymentToken);
+/// <param name="IsAuthentic">False when the signature is missing, wrong or too old.</param>
+/// <param name="Result">Approved or declined, or null when the body cannot be read.</param>
+public sealed record GatewayWebhook(bool IsAuthentic, Guid Reference = default, GatewayResult? Result = null);
+
+public sealed record GatewayCharge(Guid Reference, long Amount, Currency Currency, string PaymentToken)
+{
+    public static GatewayCharge For(Payment payment) =>
+        new(payment.Id, payment.Amount, payment.Currency, payment.PaymentToken);
+}
 
 public enum GatewayOutcome
 {

@@ -4,6 +4,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Npgsql;
 using PaymentsLedger.Infrastructure.Health;
+using PaymentsLedger.Infrastructure.Payments;
 using PaymentsLedger.Infrastructure.Persistence;
 using RabbitMQ.Client;
 
@@ -36,6 +37,7 @@ public static class DependencyInjection
         });
         services.AddScoped<LedgerWriter>();
         services.AddScoped<LedgerBalances>();
+        services.AddScoped<PaymentResults>();
 
         services.AddHealthChecks()
             .AddCheck<PostgresHealthCheck>("postgres", tags: [ReadinessTag], timeout: HealthCheckTimeout)

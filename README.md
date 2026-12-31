@@ -2,7 +2,7 @@
 
 A payments API built around a double-entry ledger, designed to stay correct when things fail: no duplicate charges, no lost cents, no lost events.
 
-**Status:** early development. Payments are created, charged at a simulated gateway and posted to the ledger. Automatic recovery after gateway failures, refunds and webhooks come next. See the [design document](docs/specs/2026-12-30-payments-ledger-design.md) for what is being built and why.
+**Status:** early development. Payments are created, charged at a simulated gateway and posted to the ledger. Payments recover on their own from timeouts, gateway errors and crashes. Refunds and webhooks to merchants come next. See the [design document](docs/specs/2026-12-30-payments-ledger-design.md) for what is being built and why.
 
 > This is a study project. It is not PCI certified and must not be used to process real payments.
 
@@ -58,11 +58,11 @@ The payment starts as `pending` and is charged in the background. A moment later
 curl http://localhost:8080/v1/payments -H "Authorization: Bearer $TOKEN"
 ```
 
-With the services running, `sh scripts/smoke-test.sh` checks this flow, including a payment created while RabbitMQ is stopped.
+With the services running, `sh scripts/smoke-test.sh` checks this flow, including a gateway that never answers, a worker killed after the gateway charged and a payment created while RabbitMQ is stopped. Start the services with `FIRST_CHECK_DELAY=00:00:05` to make it faster.
 
 The API description is at http://localhost:8080/openapi/v1.json.
 
-Tokens last one hour. Locally they are signed with a temporary key, so they stop working when the API restarts, unless `Auth__SigningKeyPem` is set. Outside development the API requires HTTPS, a key in `Auth__SigningKeyPem` and its public address in `Auth__Issuer`.
+Tokens last one hour. Locally they are signed with a temporary key, so they stop working when the API restarts, unless `Auth__SigningKeyPem` is set. Outside development the API requires HTTPS, a key in `Auth__SigningKeyPem` and its public address in `Auth__Issuer`. The API always requires `Gateway__WebhookSecret`.
 
 ## How idempotency works
 
@@ -87,13 +87,37 @@ The lock ends with the transaction, so a crash cannot leave a key stuck. Rejecte
 |---|---|
 | The same message arrives twice | The second one has no effect |
 | The worker stops after the gateway approved | The message returns, and the worker asks the gateway before charging again |
-| The gateway times out or answers with an error | The payment stays in `processing`, because a timeout is not a decline |
+| The gateway times out or answers with an error | The payment stays in `processing`, because a timeout is not a decline, and is checked later |
 | PostgreSQL is down | The message is tried again until it works, waiting longer each time |
 | A message cannot be read, or fails 5 times for another reason | It goes to the `payments.charge.dead` queue and does not block the others |
 
 The gateway receives the payment id as an idempotency key, so submitting twice cannot charge twice.
 
-**Known limitation:** nothing yet resolves a payment that stays in `processing` after a gateway failure. A scheduled check is the next step.
+### Recovery
+
+A payment in `processing` is resolved by whichever comes first:
+
+- **A scheduled check.** The worker asks the gateway after 1 minute, then waits twice as long each time, up to 1 hour. It submits the charge again only if the gateway does not know it.
+- **A notification from the gateway**, sent to `POST /v1/gateway-webhooks/fake`. It must carry a valid signature less than 5 minutes old.
+
+The worker, the check and the notification record results through the same code, which locks the payment. The first final result wins. A repeated result has no effect, and a conflicting one is logged as an error and changes nothing.
+
+**Known limitation:** if the gateway never gives a definite answer, the payment stays in `processing`. It is never failed because of its age, and there is no manual way to resolve it.
+
+### Simulate failures
+
+The payment token selects how the fake gateway behaves:
+
+| Token | Behavior |
+|---|---|
+| `tok_success` | Approves |
+| `tok_declined` | Declines |
+| `tok_slow` | Approves after 3 seconds |
+| `tok_timeout` | Approves, but never answers |
+| `tok_error` | Fails twice without charging, then approves |
+| `tok_duplicate_webhook` | Approves and sends the notification twice |
+
+With `tok_timeout` the customer was charged and the worker does not know. The payment still ends as `succeeded`, with one charge and one journal.
 
 ## Test
 

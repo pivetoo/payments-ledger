@@ -1,9 +1,9 @@
-using PaymentsLedger.Domain.Payments;
 using PaymentsLedger.Infrastructure;
 using PaymentsLedger.Infrastructure.Gateways;
 using PaymentsLedger.Worker.Charges;
 using PaymentsLedger.Worker.Maintenance;
 using PaymentsLedger.Worker.Messaging;
+using PaymentsLedger.Worker.Recovery;
 
 namespace PaymentsLedger.Worker;
 
@@ -21,6 +21,11 @@ public sealed class WorkerOptions
     /// <summary>How long a payment may stay in processing before the gateway is asked about it.</summary>
     public TimeSpan FirstCheckDelay { get; init; } = TimeSpan.FromMinutes(1);
 
+    /// <summary>The wait doubles after each check without an answer, up to this limit.</summary>
+    public TimeSpan MaxCheckDelay { get; init; } = TimeSpan.FromHours(1);
+
+    public TimeSpan SweepInterval { get; init; } = TimeSpan.FromSeconds(5);
+
     public TimeSpan KeyCleanupInterval { get; init; } = TimeSpan.FromHours(1);
 }
 
@@ -28,26 +33,18 @@ public static class WorkerSetup
 {
     public static IServiceCollection AddWorker(this IServiceCollection services, IConfiguration configuration)
     {
-        const string gatewaySetting = "Gateway:BaseUrl";
-        var gatewayUrl = configuration[gatewaySetting];
-
-        if (string.IsNullOrWhiteSpace(gatewayUrl))
-        {
-            throw new InvalidOperationException($"Setting '{gatewaySetting}' is required.");
-        }
+        configuration.GetRequiredSetting(FakeGatewaySetup.BaseUrlSetting);
 
         var options = configuration.GetSection("Worker").Get<WorkerOptions>() ?? new WorkerOptions();
 
         services.AddInfrastructure(configuration);
         services.AddSingleton(options);
-        services.AddHttpClient<IPaymentGateway, FakeGatewayClient>(client =>
-        {
-            client.BaseAddress = new Uri(gatewayUrl);
-            client.Timeout = options.GatewayTimeout;
-        });
+        services.AddFakeGateway(configuration, options.GatewayTimeout);
         services.AddScoped<ChargeProcessor>();
         services.AddHostedService<OutboxPublisher>();
         services.AddHostedService<ChargeConsumer>();
+        services.AddSingleton<RecoverySweep>();
+        services.AddHostedService(provider => provider.GetRequiredService<RecoverySweep>());
         services.AddHostedService<IdempotencyKeyCleanup>();
 
         return services;

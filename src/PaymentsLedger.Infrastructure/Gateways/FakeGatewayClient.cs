@@ -9,7 +9,9 @@ using PaymentsLedger.Infrastructure.Persistence;
 
 namespace PaymentsLedger.Infrastructure.Gateways;
 
-public sealed class FakeGatewayClient(HttpClient httpClient, ILogger<FakeGatewayClient> logger) : IPaymentGateway
+public sealed class FakeGatewayClient(
+    HttpClient httpClient, FakeGatewayOptions options, TimeProvider timeProvider, ILogger<FakeGatewayClient> logger)
+    : IPaymentGateway
 {
     public const string Provider = "fake";
 
@@ -31,6 +33,33 @@ public sealed class FakeGatewayClient(HttpClient httpClient, ILogger<FakeGateway
             cancellationToken,
             notFound: GatewayResult.NotFound);
 
+    public GatewayWebhook ReadWebhook(string? signature, ReadOnlySpan<byte> body)
+    {
+        if (!WebhookSignature.IsValid(signature, body, options.WebhookSecret, timeProvider.GetUtcNow()))
+        {
+            return new GatewayWebhook(IsAuthentic: false);
+        }
+
+        try
+        {
+            var charge = JsonSerializer.Deserialize<ChargeResponse>(body);
+
+            return new GatewayWebhook(IsAuthentic: true, charge?.Reference ?? Guid.Empty, ToResult(charge));
+        }
+        catch (JsonException)
+        {
+            return new GatewayWebhook(IsAuthentic: true);
+        }
+    }
+
+    /// <returns>The result, or null when the answer is not definite.</returns>
+    private static GatewayResult? ToResult(ChargeResponse? charge) => charge switch
+    {
+        { Status: "approved", Id: { Length: > 0 } id } => GatewayResult.Approved(id),
+        { Status: "declined" } => GatewayResult.Declined(charge.Id, charge.FailureCode ?? "declined"),
+        _ => null
+    };
+
     // Anything other than a clear answer is Unknown: a timeout or an error does not mean the charge failed.
     private async Task<GatewayResult> SendAsync(
         Guid reference, Func<CancellationToken, Task<HttpResponseMessage>> send, CancellationToken cancellationToken,
@@ -47,14 +76,11 @@ public sealed class FakeGatewayClient(HttpClient httpClient, ILogger<FakeGateway
 
             if (response.StatusCode == HttpStatusCode.OK)
             {
-                var body = await response.Content.ReadFromJsonAsync<ChargeResponse>(cancellationToken);
+                var charge = await response.Content.ReadFromJsonAsync<ChargeResponse>(cancellationToken);
 
-                switch (body)
+                if (ToResult(charge) is { } result)
                 {
-                    case { Status: "approved", Id: { Length: > 0 } id }:
-                        return GatewayResult.Approved(id);
-                    case { Status: "declined" }:
-                        return GatewayResult.Declined(body.Id, body.FailureCode ?? "declined");
+                    return result;
                 }
             }
 
@@ -80,6 +106,7 @@ public sealed class FakeGatewayClient(HttpClient httpClient, ILogger<FakeGateway
 
     private sealed record ChargeResponse(
         [property: JsonPropertyName("id")] string? Id,
+        [property: JsonPropertyName("reference")] Guid Reference,
         [property: JsonPropertyName("status")] string? Status,
         [property: JsonPropertyName("failure_code")] string? FailureCode);
 }

@@ -338,6 +338,10 @@ namespace PaymentsLedger.Infrastructure.Persistence.Migrations
                         .HasColumnType("bigint")
                         .HasColumnName("fee_amount");
 
+                    b.Property<int>("GatewayChecks")
+                        .HasColumnType("integer")
+                        .HasColumnName("gateway_checks");
+
                     b.Property<string>("GatewayReference")
                         .HasColumnType("text")
                         .HasColumnName("gateway_reference");
@@ -376,6 +380,10 @@ namespace PaymentsLedger.Infrastructure.Persistence.Migrations
 
                     b.HasKey("Id")
                         .HasName("pk_payments");
+
+                    b.HasIndex("NextCheckAt")
+                        .HasDatabaseName("ix_payments_next_check_at")
+                        .HasFilter("status = 'processing'");
 
                     b.HasIndex("MerchantId", "Id")
                         .HasDatabaseName("ix_payments_merchant_id_id");

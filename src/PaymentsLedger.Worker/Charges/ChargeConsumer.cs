@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Npgsql;
 using PaymentsLedger.Infrastructure.Messaging;
+using PaymentsLedger.Infrastructure.Payments;
 using PaymentsLedger.Worker.Messaging;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Events;
@@ -70,6 +71,7 @@ public sealed class ChargeConsumer(
         }
         catch (PaymentNotFoundException exception)
         {
+            // Payments are stored before their event, so this message can never become valid.
             logger.LogError(exception, "Message {MessageId} is set aside", delivery.BasicProperties.MessageId);
             await channel.BasicRejectAsync(delivery.DeliveryTag, requeue: false, cancellationToken);
         }

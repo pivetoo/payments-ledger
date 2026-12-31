@@ -76,6 +76,7 @@ services:
       # Allows plain HTTP and a temporary token signing key.
       ASPNETCORE_ENVIRONMENT: Development
       Auth__Issuer: http://localhost:8080/
+      Gateway__WebhookSecret: ${GATEWAY_WEBHOOK_SECRET:-local_only}
     ports:
       - "127.0.0.1:8080:8080"
     depends_on: *dependencies
@@ -93,6 +94,8 @@ services:
     environment:
       <<: *connections
       Gateway__BaseUrl: http://fake-gateway:8080
+      # When to ask the gateway about a payment without an answer. The wait doubles after each check.
+      Worker__FirstCheckDelay: ${FIRST_CHECK_DELAY:-00:01:00}
     depends_on:
       <<: *dependencies
       fake-gateway:
@@ -103,6 +106,9 @@ services:
       context: .
       args:
         PROJECT: FakeGateway
+    environment:
+      Webhook__Url: http://api:8080/v1/gateway-webhooks/fake
+      Webhook__Secret: ${GATEWAY_WEBHOOK_SECRET:-local_only}
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/health/live"]
       interval: 5s

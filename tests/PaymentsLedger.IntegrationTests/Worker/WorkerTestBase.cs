@@ -1,5 +1,8 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
+using System.Net.Http.Json;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -11,6 +14,7 @@ using PaymentsLedger.Domain.Payments;
 using PaymentsLedger.Infrastructure.Messaging;
 using PaymentsLedger.Infrastructure.Persistence;
 using PaymentsLedger.Worker;
+using PaymentsLedger.Worker.Charges;
 
 namespace PaymentsLedger.IntegrationTests.Worker;
 
@@ -18,8 +22,9 @@ namespace PaymentsLedger.IntegrationTests.Worker;
 [Trait("Requires", "Docker")]
 public abstract class WorkerTestBase(PostgresFixture postgres, RabbitMqFixture rabbitMq) : IAsyncLifetime
 {
-    private readonly WebApplicationFactory<FakeGateway.Program> _gateway = new();
-    private IHost? _worker;
+    private readonly NotificationTraffic _notifications = new();
+    private WebApplicationFactory<FakeGateway.Program> _gateway = null!;
+    private readonly List<IHost> _workers = [];
 
     protected static CancellationToken CancellationToken => TestContext.Current.CancellationToken;
 
@@ -36,6 +41,12 @@ public abstract class WorkerTestBase(PostgresFixture postgres, RabbitMqFixture r
     {
         ConnectionString = await postgres.CreateDatabaseAsync();
         RabbitMqUri = await rabbitMq.CreateVirtualHostAsync();
+        _gateway = new WebApplicationFactory<FakeGateway.Program>().WithWebHostBuilder(builder => builder
+            .UseSetting("SlowResponseDelay", "00:00:00.500")
+            .UseSetting("Webhook:Url", "http://api/v1/gateway-webhooks/fake")
+            .UseSetting("Webhook:Secret", ApiFactory.GatewayWebhookSecret)
+            .ConfigureServices(services => services.ConfigureHttpClientDefaults(
+                client => client.ConfigurePrimaryHttpMessageHandler(() => _notifications))));
         Gateway = new GatewayTraffic(_gateway.Server.CreateHandler());
 
         await using var context = CreateContext();
@@ -45,21 +56,26 @@ public abstract class WorkerTestBase(PostgresFixture postgres, RabbitMqFixture r
 
     public async ValueTask DisposeAsync()
     {
-        if (_worker is not null)
+        foreach (var worker in _workers)
         {
-            await _worker.StopAsync(CancellationToken.None);
-            _worker.Dispose();
+            await worker.StopAsync(CancellationToken.None);
+            worker.Dispose();
         }
 
         await _gateway.DisposeAsync();
     }
 
+    /// <summary>The API's answers to the gateway's notifications, which are lost unless an API is connected.</summary>
+    protected int[] Notifications => [.. _notifications.Answers];
+
+    protected void SendNotificationsTo(ApiFactory api) => _notifications.Api = new HttpMessageInvoker(
+        api.Server.CreateHandler());
+
     protected PaymentsDbContext CreateContext() => PostgresFixture.CreateContext(ConnectionString);
 
-    protected HttpClient CreateGatewayClient() => _gateway.CreateClient();
-
     /// <summary>Builds the worker with its real services. Only the network path to the gateway is replaced.</summary>
-    protected IHost BuildWorker()
+    protected IHost BuildWorker(
+        IReadOnlyDictionary<string, string?>? settings = null, Action<IServiceCollection>? configure = null)
     {
         var builder = Host.CreateApplicationBuilder();
         builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
@@ -71,15 +87,20 @@ public abstract class WorkerTestBase(PostgresFixture postgres, RabbitMqFixture r
             ["Worker:ReconnectDelay"] = "00:00:00.200",
             ["Worker:FirstRetryDelay"] = "00:00:00.100"
         });
+        builder.Configuration.AddInMemoryCollection(settings ?? new Dictionary<string, string?>());
         builder.Services.AddWorker(builder.Configuration);
         builder.Services.ConfigureHttpClientDefaults(client => client.ConfigurePrimaryHttpMessageHandler(() => Gateway));
 
-        return _worker = builder.Build();
+        configure?.Invoke(builder.Services);
+
+        var worker = builder.Build();
+        _workers.Add(worker);
+        return worker;
     }
 
-    protected async Task<IHost> StartWorkerAsync()
+    protected async Task<IHost> StartWorkerAsync(IReadOnlyDictionary<string, string?>? settings = null)
     {
-        var worker = BuildWorker();
+        var worker = BuildWorker(settings);
         await worker.StartAsync(CancellationToken);
         return worker;
     }
@@ -135,6 +156,20 @@ public abstract class WorkerTestBase(PostgresFixture postgres, RabbitMqFixture r
             .GetAsync(AccountKey.ForMerchant(MerchantId, Currency.BRL), CancellationToken));
     }
 
+    protected static async Task ProcessAsync(IHost worker, Guid messageId, Guid paymentId)
+    {
+        await using var scope = worker.Services.CreateAsyncScope();
+        await scope.ServiceProvider.GetRequiredService<ChargeProcessor>()
+            .ProcessAsync(messageId, paymentId, CancellationToken);
+    }
+
+    /// <summary>How many charges the gateway really made for each payment.</summary>
+    protected async Task<Dictionary<Guid, int>?> GetGatewayChargesAsync()
+    {
+        using var client = _gateway.CreateClient();
+        return await client.GetFromJsonAsync<Dictionary<Guid, int>>("/stats/charges", CancellationToken);
+    }
+
     protected async Task<int> CountInboxAsync()
     {
         await using var context = CreateContext();
@@ -147,6 +182,9 @@ public sealed class GatewayTraffic(HttpMessageHandler inner) : DelegatingHandler
 {
     private readonly Lock _lock = new();
     private readonly List<string> _requests = [];
+
+    /// <summary>Runs before the gateway receives the request.</summary>
+    public Action? OnRequest { get; set; }
 
     /// <summary>Runs after the gateway has answered and can replace the answer.</summary>
     public Func<HttpResponseMessage, Task<HttpResponseMessage>>? OnResponse { get; set; }
@@ -172,10 +210,31 @@ public sealed class GatewayTraffic(HttpMessageHandler inner) : DelegatingHandler
             _requests.Add($"{request.Method} {request.RequestUri!.AbsolutePath}");
         }
 
+        OnRequest?.Invoke();
         var response = await base.SendAsync(request, cancellationToken);
         return OnResponse is null ? response : await OnResponse(response);
     }
 
     public static Task<HttpResponseMessage> ServerError(HttpResponseMessage _) =>
         Task.FromResult(new HttpResponseMessage(HttpStatusCode.InternalServerError));
+}
+
+public sealed class NotificationTraffic : HttpMessageHandler
+{
+    public HttpMessageInvoker? Api { get; set; }
+
+    public ConcurrentQueue<int> Answers { get; } = new();
+
+    protected override async Task<HttpResponseMessage> SendAsync(
+        HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        if (Api is null)
+        {
+            return new HttpResponseMessage(HttpStatusCode.NoContent);
+        }
+
+        var response = await Api.SendAsync(request, cancellationToken);
+        Answers.Enqueue((int)response.StatusCode);
+        return response;
+    }
 }
