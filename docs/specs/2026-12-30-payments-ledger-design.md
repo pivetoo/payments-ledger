@@ -138,7 +138,7 @@ Example: a charge of 100.00 with a 4% platform fee and a 2.50 gateway fee, then 
 
 - A `DEFERRABLE INITIALLY DEFERRED` constraint trigger verifies at commit that every journal touched by the transaction has entries and balances per currency. It fires on inserts into both journals and entries.
 - Entries can only be inserted in the transaction that created their journal, so a committed journal can never grow.
-- Triggers reject `UPDATE`, `DELETE` and `TRUNCATE` on journals and entries.
+- Triggers reject `UPDATE`, `DELETE` and `TRUNCATE` on accounts, journals and entries. Accounts are included because changing one would change the meaning of entries already posted to it.
 - An entry's currency must match its account's currency, through a composite foreign key.
 - A unique constraint on (`event_type`, `source_id`) is the last barrier against double posting. `source_id` is the payment or refund id.
 
