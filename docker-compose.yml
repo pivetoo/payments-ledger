@@ -8,6 +8,8 @@ x-dependencies: &dependencies
     condition: service_healthy
   rabbitmq:
     condition: service_healthy
+  migrations:
+    condition: service_completed_successfully
 
 services:
   postgres:
@@ -41,7 +43,20 @@ services:
       timeout: 10s
       retries: 20
 
+  migrations:
+    image: payments-ledger-api
+    build:
+      context: .
+      args:
+        PROJECT: PaymentsLedger.Api
+    command: ["migrate"]
+    environment: *connections
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   api:
+    image: payments-ledger-api
     build:
       context: .
       args:
