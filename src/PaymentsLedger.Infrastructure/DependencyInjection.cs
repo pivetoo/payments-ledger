@@ -1,7 +1,9 @@
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using PaymentsLedger.Infrastructure.Health;
+using PaymentsLedger.Infrastructure.Persistence;
 using RabbitMQ.Client;
 
 namespace PaymentsLedger.Infrastructure;
@@ -20,11 +22,23 @@ public static class DependencyInjection
         services.AddSingleton(_ => NpgsqlDataSource.Create(postgres));
         services.AddSingleton<IConnectionFactory>(new ConnectionFactory { Uri = new Uri(rabbitMq) });
 
+        services.AddDbContext<PaymentsDbContext>((provider, options) => options
+            .UseNpgsql(provider.GetRequiredService<NpgsqlDataSource>())
+            .UseSnakeCaseNamingConvention());
+        services.AddScoped<LedgerWriter>();
+        services.AddScoped<LedgerBalances>();
+
         services.AddHealthChecks()
             .AddCheck<PostgresHealthCheck>("postgres", tags: [ReadinessTag], timeout: HealthCheckTimeout)
             .AddCheck<RabbitMqHealthCheck>("rabbitmq", tags: [ReadinessTag], timeout: HealthCheckTimeout);
 
         return services;
+    }
+
+    public static async Task MigrateDatabaseAsync(this IServiceProvider services)
+    {
+        await using var scope = services.CreateAsyncScope();
+        await scope.ServiceProvider.GetRequiredService<PaymentsDbContext>().Database.MigrateAsync();
     }
 
     private static string GetRequiredConnectionString(IConfiguration configuration, string name)
