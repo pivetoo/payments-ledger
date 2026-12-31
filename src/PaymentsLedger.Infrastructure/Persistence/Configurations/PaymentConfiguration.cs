@@ -14,7 +14,10 @@ internal sealed class PaymentConfiguration : IEntityTypeConfiguration<Payment>
         {
             table.HasCheckConstraint("ck_payments_amount", "amount > 0");
             table.HasCheckConstraint("ck_payments_fee_amount", "fee_amount BETWEEN 0 AND amount");
-            table.HasCheckConstraint("ck_payments_refunded_amount", "refunded_amount BETWEEN 0 AND amount");
+            table.HasCheckConstraint(
+                "ck_payments_refunds",
+                "refunded_amount >= 0 AND refund_reserved_amount >= 0 "
+                + "AND refunded_amount + refund_reserved_amount <= amount");
             table.HasCheckConstraint("ck_payments_currency", EnumText<Currency>.CheckSql("currency"));
             table.HasCheckConstraint("ck_payments_status", EnumText<PaymentStatus>.CheckSql("status"));
         });

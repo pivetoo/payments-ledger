@@ -26,10 +26,21 @@ public sealed class FakeGatewayClient(
                 token),
             cancellationToken);
 
-    public Task<GatewayResult> FindChargeAsync(Guid reference, CancellationToken cancellationToken) =>
+    public Task<GatewayResult> RefundAsync(GatewayRefund refund, CancellationToken cancellationToken) =>
+        SendAsync(
+            refund.Reference,
+            token => httpClient.PostAsJsonAsync(
+                "/refunds",
+                new RefundRequest(
+                    refund.Reference, refund.ChargeReference, refund.Amount,
+                    EnumText<Currency>.ToText(refund.Currency)),
+                token),
+            cancellationToken);
+
+    public Task<GatewayResult> FindAsync(Guid reference, CancellationToken cancellationToken) =>
         SendAsync(
             reference,
-            token => httpClient.GetAsync($"/charges/{reference}", token),
+            token => httpClient.GetAsync($"/operations/{reference}", token),
             cancellationToken,
             notFound: GatewayResult.NotFound);
 
@@ -42,9 +53,10 @@ public sealed class FakeGatewayClient(
 
         try
         {
-            var charge = JsonSerializer.Deserialize<ChargeResponse>(body);
+            var operation = JsonSerializer.Deserialize<OperationResponse>(body);
 
-            return new GatewayWebhook(IsAuthentic: true, charge?.Reference ?? Guid.Empty, ToResult(charge));
+            return new GatewayWebhook(
+                IsAuthentic: true, operation?.Reference ?? Guid.Empty, ToResult(operation));
         }
         catch (JsonException)
         {
@@ -53,14 +65,15 @@ public sealed class FakeGatewayClient(
     }
 
     /// <returns>The result, or null when the answer is not definite.</returns>
-    private static GatewayResult? ToResult(ChargeResponse? charge) => charge switch
+    private static GatewayResult? ToResult(OperationResponse? operation) => operation switch
     {
         { Status: "approved", Id: { Length: > 0 } id } => GatewayResult.Approved(id),
-        { Status: "declined" } => GatewayResult.Declined(charge.Id, charge.FailureCode ?? "declined"),
+        { Status: "declined" } =>
+            GatewayResult.Declined(operation.Id, operation.FailureCode ?? "declined"),
         _ => null
     };
 
-    // Anything other than a clear answer is Unknown: a timeout or an error does not mean the charge failed.
+    // Anything other than a clear answer is Unknown: a timeout or an error does not mean the operation failed.
     private async Task<GatewayResult> SendAsync(
         Guid reference, Func<CancellationToken, Task<HttpResponseMessage>> send, CancellationToken cancellationToken,
         GatewayResult? notFound = null)
@@ -76,9 +89,9 @@ public sealed class FakeGatewayClient(
 
             if (response.StatusCode == HttpStatusCode.OK)
             {
-                var charge = await response.Content.ReadFromJsonAsync<ChargeResponse>(cancellationToken);
+                var operation = await response.Content.ReadFromJsonAsync<OperationResponse>(cancellationToken);
 
-                if (ToResult(charge) is { } result)
+                if (ToResult(operation) is { } result)
                 {
                     return result;
                 }
@@ -104,7 +117,13 @@ public sealed class FakeGatewayClient(
         [property: JsonPropertyName("currency")] string Currency,
         [property: JsonPropertyName("payment_token")] string PaymentToken);
 
-    private sealed record ChargeResponse(
+    private sealed record RefundRequest(
+        [property: JsonPropertyName("reference")] Guid Reference,
+        [property: JsonPropertyName("charge_id")] string ChargeId,
+        [property: JsonPropertyName("amount")] long Amount,
+        [property: JsonPropertyName("currency")] string Currency);
+
+    private sealed record OperationResponse(
         [property: JsonPropertyName("id")] string? Id,
         [property: JsonPropertyName("reference")] Guid Reference,
         [property: JsonPropertyName("status")] string? Status,

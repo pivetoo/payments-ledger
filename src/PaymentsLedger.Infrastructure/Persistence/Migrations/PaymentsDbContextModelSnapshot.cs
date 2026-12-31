@@ -369,6 +369,10 @@ namespace PaymentsLedger.Infrastructure.Persistence.Migrations
                         .HasColumnType("text")
                         .HasColumnName("reference");
 
+                    b.Property<long>("RefundReservedAmount")
+                        .HasColumnType("bigint")
+                        .HasColumnName("refund_reserved_amount");
+
                     b.Property<long>("RefundedAmount")
                         .HasColumnType("bigint")
                         .HasColumnName("refunded_amount");
@@ -400,9 +404,66 @@ namespace PaymentsLedger.Infrastructure.Persistence.Migrations
 
                             t.HasCheckConstraint("ck_payments_fee_amount", "fee_amount BETWEEN 0 AND amount");
 
-                            t.HasCheckConstraint("ck_payments_refunded_amount", "refunded_amount BETWEEN 0 AND amount");
+                            t.HasCheckConstraint("ck_payments_refunds", "refunded_amount >= 0 AND refund_reserved_amount >= 0 AND refunded_amount + refund_reserved_amount <= amount");
 
                             t.HasCheckConstraint("ck_payments_status", "status IN ('pending', 'processing', 'succeeded', 'failed')");
+                        });
+                });
+
+            modelBuilder.Entity("PaymentsLedger.Domain.Payments.Refund", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<long>("Amount")
+                        .HasColumnType("bigint")
+                        .HasColumnName("amount");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<string>("FailureCode")
+                        .HasColumnType("text")
+                        .HasColumnName("failure_code");
+
+                    b.Property<int>("GatewayChecks")
+                        .HasColumnType("integer")
+                        .HasColumnName("gateway_checks");
+
+                    b.Property<string>("GatewayReference")
+                        .HasColumnType("text")
+                        .HasColumnName("gateway_reference");
+
+                    b.Property<DateTimeOffset?>("NextCheckAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("next_check_at");
+
+                    b.Property<Guid>("PaymentId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("payment_id");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("status");
+
+                    b.HasKey("Id")
+                        .HasName("pk_refunds");
+
+                    b.HasIndex("NextCheckAt")
+                        .HasDatabaseName("ix_refunds_next_check_at")
+                        .HasFilter("status = 'processing'");
+
+                    b.HasIndex("PaymentId")
+                        .HasDatabaseName("ix_refunds_payment_id");
+
+                    b.ToTable("refunds", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_refunds_amount", "amount > 0");
+
+                            t.HasCheckConstraint("ck_refunds_status", "status IN ('pending', 'processing', 'succeeded', 'failed')");
                         });
                 });
 
@@ -674,6 +735,18 @@ namespace PaymentsLedger.Infrastructure.Persistence.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
                         .HasConstraintName("fk_payments_merchants_merchant_id");
+                });
+
+            modelBuilder.Entity("PaymentsLedger.Domain.Payments.Refund", b =>
+                {
+                    b.HasOne("PaymentsLedger.Domain.Payments.Payment", "Payment")
+                        .WithMany()
+                        .HasForeignKey("PaymentId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_refunds_payments_payment_id");
+
+                    b.Navigation("Payment");
                 });
 
             modelBuilder.Entity("PaymentsLedger.Infrastructure.Persistence.IdempotencyRecord", b =>

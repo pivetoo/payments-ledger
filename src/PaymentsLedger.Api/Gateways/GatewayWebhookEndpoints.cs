@@ -28,7 +28,7 @@ public static class GatewayWebhookEndpoints
 
     private static async Task<IResult> ReceiveAsync(
         string provider, HttpRequest request, IPaymentGateway gateway, PaymentsDbContext context,
-        PaymentResults results, CancellationToken cancellationToken)
+        PaymentResults payments, RefundResults refunds, CancellationToken cancellationToken)
     {
         if (provider != FakeGatewayClient.Provider)
         {
@@ -51,20 +51,27 @@ public static class GatewayWebhookEndpoints
             return Results.Problem("The body cannot be read.", statusCode: StatusCodes.Status400BadRequest);
         }
 
-        if (!await context.Payments.AnyAsync(
-            payment => payment.Id == webhook.Reference && payment.Provider == provider, cancellationToken))
-        {
-            return Results.NotFound();
-        }
-
         try
         {
-            await results.RecordAsync(webhook.Reference, webhook.Result, cancellationToken);
+            if (await context.Payments.AnyAsync(
+                payment => payment.Id == webhook.Reference && payment.Provider == provider, cancellationToken))
+            {
+                await payments.RecordAsync(webhook.Reference, webhook.Result, cancellationToken);
+            }
+            else if (await context.Refunds.AnyAsync(
+                refund => refund.Id == webhook.Reference && refund.Payment.Provider == provider, cancellationToken))
+            {
+                await refunds.RecordAsync(webhook.Reference, webhook.Result, cancellationToken);
+            }
+            else
+            {
+                return Results.NotFound();
+            }
         }
-        catch (InvalidPaymentTransitionException)
+        catch (InvalidStatusTransitionException)
         {
             return Results.Problem(
-                "The payment has not been submitted to the gateway.", statusCode: StatusCodes.Status409Conflict);
+                "This reference has not been submitted to the gateway.", statusCode: StatusCodes.Status409Conflict);
         }
 
         return Results.NoContent();

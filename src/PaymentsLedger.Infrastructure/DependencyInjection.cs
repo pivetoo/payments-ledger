@@ -38,6 +38,7 @@ public static class DependencyInjection
         services.AddScoped<LedgerWriter>();
         services.AddScoped<LedgerBalances>();
         services.AddScoped<PaymentResults>();
+        services.AddScoped<RefundResults>();
 
         services.AddHealthChecks()
             .AddCheck<PostgresHealthCheck>("postgres", tags: [ReadinessTag], timeout: HealthCheckTimeout)

@@ -2,7 +2,7 @@ using System.Text.Json;
 
 namespace FakeGateway;
 
-/// <summary>Pretends to be a payment gateway. No real money is involved and charges are kept in memory.</summary>
+/// <summary>Pretends to be a payment gateway. No real money is involved and everything is kept in memory.</summary>
 public sealed class Program
 {
     public static void Main(string[] args)
@@ -10,7 +10,7 @@ public sealed class Program
         var builder = WebApplication.CreateBuilder(args);
         builder.Services.AddHealthChecks();
         builder.Services.AddHttpClient();
-        builder.Services.AddSingleton<ChargeStore>();
+        builder.Services.AddSingleton<OperationStore>();
         builder.Services.AddSingleton<Notifications>();
         builder.Services.AddHostedService(services => services.GetRequiredService<Notifications>());
         builder.Services.ConfigureHttpJsonOptions(options =>
@@ -21,51 +21,65 @@ public sealed class Program
 
         app.MapHealthChecks("/health/live");
 
-        app.MapPost("/charges", async (
-            ChargeRequest request, ChargeStore store, Notifications notifications, CancellationToken aborted) =>
+        app.MapPost("/charges", (
+            ChargeRequest request, OperationStore store, Notifications notifications, CancellationToken aborted) =>
+            SubmitAsync(
+                request.PaymentToken, request.Reference, () => store.GetOrCharge(request), store, notifications,
+                aborted));
+
+        app.MapPost("/refunds", (
+            RefundRequest request, OperationStore store, Notifications notifications, CancellationToken aborted) =>
+            SubmitAsync(
+                store.FindToken(request.ChargeId), request.Reference, () => store.GetOrRefund(request), store,
+                notifications, aborted));
+
+        app.MapGet("/operations/{reference:guid}", (Guid reference, OperationStore store) =>
+            store.Find(reference) is { } operation ? Results.Ok(operation) : Results.NotFound());
+
+        // For tests and demonstrations: how many charges and refunds each reference really produced.
+        app.MapGet("/stats/charges", (OperationStore store) => store.CountByReference<ChargeRequest>());
+        app.MapGet("/stats/refunds", (OperationStore store) => store.CountByReference<RefundRequest>());
+
+        app.Run();
+
+        async Task<IResult> SubmitAsync(
+            string? token, Guid reference, Func<(Operation? Operation, bool Created)> getOrCreate,
+            OperationStore store, Notifications notifications, CancellationToken aborted)
         {
-            if (request.PaymentToken == Tokens.Slow)
+            if (token == Tokens.Slow)
             {
                 await Task.Delay(slowResponseDelay, aborted);
             }
 
-            if (request.PaymentToken == Tokens.Error && store.CountAttempt(request.Reference) <= Tokens.ErrorsBeforeSuccess)
+            if (token == Tokens.Error && store.CountAttempt(reference) <= Tokens.ErrorsBeforeSuccess)
             {
-                return Results.Problem("Simulated failure. Nothing was charged.");
+                return Results.Problem("Simulated failure. Nothing happened.");
             }
 
-            var (charge, created) = store.GetOrCreate(request);
+            var (operation, created) = getOrCreate();
 
-            if (charge is null)
+            if (operation is null)
             {
-                return Results.Problem("This reference was already used for a different charge.", statusCode: 409);
+                return Results.Problem("This reference was already used for a different request.", statusCode: 409);
             }
 
-            if (request.PaymentToken == Tokens.Timeout)
+            if (token == Tokens.Timeout)
             {
-                // The charge exists, but the caller never finds out from this request or from a notification.
+                // It happened, but the caller never finds out from this request or from a notification.
                 await Task.Delay(Timeout.InfiniteTimeSpan, aborted);
             }
 
             if (created)
             {
-                notifications.Send(charge);
-                if (request.PaymentToken == Tokens.DuplicateWebhook)
+                notifications.Send(operation);
+                if (token == Tokens.DuplicateWebhook)
                 {
-                    notifications.Send(charge);
+                    notifications.Send(operation);
                 }
             }
 
-            return Results.Ok(charge);
-        });
-
-        app.MapGet("/charges/{reference:guid}", (Guid reference, ChargeStore store) =>
-            store.Find(reference) is { } charge ? Results.Ok(charge) : Results.NotFound());
-
-        // For tests and demonstrations: how many charges each reference really produced.
-        app.MapGet("/stats/charges", (ChargeStore store) => store.CountByReference());
-
-        app.Run();
+            return Results.Ok(operation);
+        }
     }
 }
 

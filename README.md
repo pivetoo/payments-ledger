@@ -2,7 +2,7 @@
 
 A payments API built around a double-entry ledger, designed to stay correct when things fail: no duplicate charges, no lost cents, no lost events.
 
-**Status:** early development. Payments are created, charged at a simulated gateway and posted to the ledger. Payments recover on their own from timeouts, gateway errors and crashes. Refunds and webhooks to merchants come next. See the [design document](docs/specs/2026-12-30-payments-ledger-design.md) for what is being built and why.
+**Status:** early development. Payments are created, charged at a simulated gateway and posted to the ledger. Payments can be refunded in full or in part. Charges and refunds recover on their own from timeouts, gateway errors and crashes. Webhooks to merchants come next. See the [design document](docs/specs/2026-12-30-payments-ledger-design.md) for what is being built and why.
 
 > This is a study project. It is not PCI certified and must not be used to process real payments.
 
@@ -58,6 +58,16 @@ The payment starts as `pending` and is charged in the background. A moment later
 curl http://localhost:8080/v1/payments -H "Authorization: Bearer $TOKEN"
 ```
 
+To refund part of it, use the payment's `id`. Leave `amount` out to refund everything that remains:
+
+```sh
+curl -i http://localhost:8080/v1/payments/<id>/refunds \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Idempotency-Key: refund-1042" \
+  -H "Content-Type: application/json" \
+  -d '{"amount": 3000}'
+```
+
 With the services running, `sh scripts/smoke-test.sh` checks this flow, including a gateway that never answers, a worker killed after the gateway charged and a payment created while RabbitMQ is stopped. Start the services with `FIRST_CHECK_DELAY=00:00:15` to make it faster.
 
 The API description is at http://localhost:8080/openapi/v1.json.
@@ -89,7 +99,7 @@ The lock ends with the transaction, so a crash cannot leave a key stuck. Rejecte
 | The worker stops after the gateway approved | The message returns, and the worker asks the gateway before charging again |
 | The gateway times out or answers with an error | The payment stays in `processing`, because a timeout is not a decline, and is checked later |
 | PostgreSQL is down | The message is tried again until it works, waiting longer each time |
-| A message cannot be read, or fails 5 times for another reason | It goes to the `payments.charge.dead` queue and does not block the others |
+| A message cannot be read, or fails 5 times for another reason | It goes to a dead-letter queue, `payments.charge.dead` or `payments.refund.dead`, and does not block the others |
 
 The gateway receives the payment id as an idempotency key, so submitting twice cannot charge twice.
 
@@ -104,6 +114,20 @@ The worker, the check and the notification record results through the same code,
 
 **Known limitation:** if the gateway never gives a definite answer, the payment stays in `processing`. It is never failed because of its age, and there is no manual way to resolve it.
 
+### Refunds
+
+A refund is processed and recovered the same way as a payment, with its own queue and the refund id as the reference.
+
+- Creating a refund locks the payment and reserves the amount. Success turns the reserved amount into refunded, and failure releases it.
+- Concurrent refunds therefore never exceed the amount paid. A check constraint in PostgreSQL enforces the same rule.
+- The platform fee is not returned, so a merchant's balance may become negative.
+
+| Request | Response |
+|---|---|
+| The payment did not succeed | `409` |
+| The amount exceeds what remains, or nothing remains | `422` |
+| The payment belongs to another merchant | `404` |
+
 ### Simulate failures
 
 The payment token selects how the fake gateway behaves:
@@ -116,6 +140,8 @@ The payment token selects how the fake gateway behaves:
 | `tok_timeout` | Approves, but never answers |
 | `tok_error` | Fails twice without charging, then approves |
 | `tok_duplicate_webhook` | Approves and sends the notification twice |
+
+A refund behaves according to the token of its payment. The gateway keeps everything in memory, so it does not know earlier payments after a restart and declines their refunds.
 
 With `tok_timeout` the customer was charged and the worker does not know. The payment still ends as `succeeded`, with one charge and one journal.
 

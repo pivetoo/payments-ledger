@@ -78,7 +78,7 @@ public sealed class ChargeProcessorTests(PostgresFixture postgres, RabbitMqFixtu
         Gateway.OnResponse = null;
         await ProcessAsync(worker, messageId, paymentId);
 
-        Assert.Equal(["POST /charges", $"GET /charges/{paymentId}"], Gateway.Requests);
+        Assert.Equal(["POST /charges", $"GET /operations/{paymentId}"], Gateway.Requests);
         Assert.Equal(PaymentStatus.Succeeded, (await GetPaymentAsync(paymentId)).Status);
         await AssertPostedOnceAsync(paymentId);
     }
@@ -96,7 +96,7 @@ public sealed class ChargeProcessorTests(PostgresFixture postgres, RabbitMqFixtu
 
         await ProcessAsync(BuildWorker(), messageId, paymentId);
 
-        Assert.Equal([$"GET /charges/{paymentId}", "POST /charges"], Gateway.Requests);
+        Assert.Equal([$"GET /operations/{paymentId}", "POST /charges"], Gateway.Requests);
         await AssertPostedOnceAsync(paymentId);
     }
 

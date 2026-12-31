@@ -68,7 +68,7 @@ public static class PaymentEndpoints
         return await idempotency.ExecuteAsync(
             merchantId, idempotencyKey!, $"POST {BasePath}", request, CreatePaymentAsync, cancellationToken);
 
-        async Task<AcceptedResource> CreatePaymentAsync(CancellationToken token)
+        async Task<RequestOutcome> CreatePaymentAsync(CancellationToken token)
         {
             var merchant = await context.Merchants.SingleAsync(row => row.Id == merchantId, token);
             var now = timeProvider.GetUtcNow();

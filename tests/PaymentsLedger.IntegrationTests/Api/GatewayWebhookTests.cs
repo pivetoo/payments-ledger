@@ -69,6 +69,40 @@ public sealed class GatewayWebhookTests(PostgresFixture postgres) : ApiTestBase(
         await AssertPaymentAsync(failed, PaymentStatus.Failed, journals: 0, events: ["payment.failed"]);
     }
 
+    [Fact]
+    public async Task Refund_results_are_applied_once_and_conflicts_change_nothing()
+    {
+        var paymentId = await CreatePaymentAsync();
+        await NotifyAsync(Approved(paymentId));
+        Guid succeeded, failed;
+        await using (var context = CreateContext())
+        {
+            var payment = await context.Payments.SingleAsync(CancellationToken);
+            var refunds = new[] { 3_000, 2_000 }
+                .Select(amount => Refund.Create(payment, amount, DateTimeOffset.UtcNow)).ToArray();
+            context.Refunds.AddRange(refunds);
+            Array.ForEach(refunds, refund => refund.StartProcessing(DateTimeOffset.UtcNow.AddMinutes(1)));
+            await context.SaveChangesAsync(CancellationToken);
+            (succeeded, failed) = (refunds[0].Id, refunds[1].Id);
+        }
+
+        foreach (var body in new[]
+        {
+            Approved(succeeded, "re_1"), Approved(succeeded, "re_1"), Declined(succeeded),
+            Declined(failed), Declined(failed), Approved(failed, "re_2")
+        })
+        {
+            Assert.Equal(HttpStatusCode.NoContent, await NotifyAsync(body));
+        }
+
+        await using var result = CreateContext();
+        Assert.Equal(PaymentStatus.Succeeded, (await result.Refunds.SingleAsync(row => row.Id == succeeded, CancellationToken)).Status);
+        Assert.Equal(PaymentStatus.Failed, (await result.Refunds.SingleAsync(row => row.Id == failed, CancellationToken)).Status);
+        var refunded = await result.Payments.SingleAsync(CancellationToken);
+        Assert.Equal((3_000, 0), (refunded.RefundedAmount, refunded.RefundReservedAmount));
+        Assert.Equal(2, await result.LedgerJournals.CountAsync(CancellationToken));
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData("")]

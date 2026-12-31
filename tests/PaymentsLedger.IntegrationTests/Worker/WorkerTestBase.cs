@@ -15,6 +15,7 @@ using PaymentsLedger.Infrastructure.Messaging;
 using PaymentsLedger.Infrastructure.Persistence;
 using PaymentsLedger.Worker;
 using PaymentsLedger.Worker.Charges;
+using PaymentsLedger.Worker.Refunds;
 
 namespace PaymentsLedger.IntegrationTests.Worker;
 
@@ -157,6 +158,100 @@ public abstract class WorkerTestBase(PostgresFixture postgres, RabbitMqFixture r
         Assert.Equal(1, await context.LedgerJournals.CountAsync(row => row.SourceId == paymentId, CancellationToken));
         Assert.Equal(9_600, await new LedgerBalances(context)
             .GetAsync(AccountKey.ForMerchant(MerchantId, Currency.BRL), CancellationToken));
+    }
+
+    /// <summary>Creates a payment and charges it, so that it can be refunded.</summary>
+    protected async Task<Guid> CreateSucceededPaymentAsync(string token = "tok_success")
+    {
+        var (paymentId, messageId) = await CreatePaymentAsync(token);
+        await using (var context = CreateContext())
+        {
+            // Charged here and not by a worker that may be running in the test.
+            await context.OutboxMessages.Where(row => row.Id == messageId).ExecuteDeleteAsync(CancellationToken);
+        }
+
+        var worker = BuildWorker(new Dictionary<string, string?>
+        {
+            ["Worker:GatewayTimeout"] = "00:00:01",
+            ["Worker:FirstCheckDelay"] = "00:01:00"
+        });
+        for (var i = 0; i < 3 && (await GetPaymentAsync(paymentId)).Status != PaymentStatus.Succeeded; i++)
+        {
+            await ProcessAsync(worker, Guid.CreateVersion7(), paymentId);
+        }
+
+        Assert.Equal(PaymentStatus.Succeeded, (await GetPaymentAsync(paymentId)).Status);
+        return paymentId;
+    }
+
+    /// <summary>Stores a refund and its event the same way the API does.</summary>
+    protected async Task<(Guid RefundId, Guid MessageId)> CreateRefundAsync(Guid paymentId, long amount)
+    {
+        await using var context = CreateContext();
+        await using var transaction = await context.Database.BeginTransactionAsync(CancellationToken);
+        var payment = (await context.Payments
+            .FromSql($"SELECT * FROM payments WHERE id = {paymentId} FOR UPDATE")
+            .ToListAsync(CancellationToken)).Single();
+        var refund = Refund.Create(payment, amount, DateTimeOffset.UtcNow);
+        var message = OutboxMessage.For(PaymentEvent.Created(refund), DateTimeOffset.UtcNow);
+        context.AddRange(refund, message);
+        await context.SaveChangesAsync(CancellationToken);
+        await transaction.CommitAsync(CancellationToken);
+
+        return (refund.Id, message.Id);
+    }
+
+    protected async Task<Refund> GetRefundAsync(Guid id)
+    {
+        await using var context = CreateContext();
+        return await context.Refunds.AsNoTracking().SingleAsync(refund => refund.Id == id, CancellationToken);
+    }
+
+    protected Task WaitForRefundAsync(Guid refundId, PaymentStatus status) => WaitUntilAsync(
+        async () => (await GetRefundAsync(refundId)).Status == status, $"refund {status}");
+
+    protected static async Task ProcessRefundAsync(IHost worker, Guid messageId, Guid refundId)
+    {
+        await using var scope = worker.Services.CreateAsyncScope();
+        await scope.ServiceProvider.GetRequiredService<RefundProcessor>()
+            .ProcessAsync(messageId, refundId, CancellationToken);
+    }
+
+    /// <summary>Checks a refund of 3,000 for a payment of 10,000 in the payment, the ledger and the gateway.</summary>
+    protected async Task AssertRefundedOnceAsync(Guid paymentId, Guid refundId)
+    {
+        Assert.Equal(PaymentStatus.Succeeded, (await GetRefundAsync(refundId)).Status);
+        var payment = await GetPaymentAsync(paymentId);
+        Assert.Equal((3_000, 0), (payment.RefundedAmount, payment.RefundReservedAmount));
+        await using var context = CreateContext();
+        Assert.Equal(1, await context.LedgerJournals.CountAsync(row => row.SourceId == refundId, CancellationToken));
+        Assert.Equal(6_600, await GetMerchantBalanceAsync());
+        using var client = _gateway.CreateClient();
+        Assert.Equal(
+            new Dictionary<Guid, int> { [refundId] = 1 },
+            await client.GetFromJsonAsync<Dictionary<Guid, int>>("/stats/refunds", CancellationToken));
+    }
+
+    protected async Task<long> GetMerchantBalanceAsync()
+    {
+        await using var context = CreateContext();
+        return await new LedgerBalances(context)
+            .GetAsync(AccountKey.ForMerchant(MerchantId, Currency.BRL), CancellationToken);
+    }
+
+    /// <summary>Refunds directly at the gateway, as someone could do on its website.</summary>
+    protected async Task RefundOutsideTheApiAsync(Guid paymentId, long amount)
+    {
+        var payment = await GetPaymentAsync(paymentId);
+        using var client = _gateway.CreateClient();
+        using var response = await client.PostAsJsonAsync("/refunds", new
+        {
+            reference = Guid.NewGuid(),
+            charge_id = payment.GatewayReference,
+            amount,
+            currency = "BRL"
+        }, CancellationToken);
+        response.EnsureSuccessStatusCode();
     }
 
     protected static async Task ProcessAsync(IHost worker, Guid messageId, Guid paymentId)

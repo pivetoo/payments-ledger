@@ -69,15 +69,15 @@ public class PaymentTests
     public void Never_skips_a_status_or_moves_back()
     {
         var pending = Create();
-        Assert.Throws<InvalidPaymentTransitionException>(() => pending.Succeed("ch_1"));
-        Assert.Throws<InvalidPaymentTransitionException>(() => pending.Fail("ch_1", "code"));
+        Assert.Throws<InvalidStatusTransitionException>(() => pending.Succeed("ch_1"));
+        Assert.Throws<InvalidStatusTransitionException>(() => pending.Fail("ch_1", "code"));
 
         var succeeded = Create();
         succeeded.StartProcessing(Now);
         succeeded.Succeed("ch_1");
-        Assert.Throws<InvalidPaymentTransitionException>(() => succeeded.StartProcessing(Now));
-        Assert.Throws<InvalidPaymentTransitionException>(() => succeeded.Succeed("ch_1"));
-        Assert.Throws<InvalidPaymentTransitionException>(() => succeeded.Fail("ch_1", "code"));
+        Assert.Throws<InvalidStatusTransitionException>(() => succeeded.StartProcessing(Now));
+        Assert.Throws<InvalidStatusTransitionException>(() => succeeded.Succeed("ch_1"));
+        Assert.Throws<InvalidStatusTransitionException>(() => succeeded.Fail("ch_1", "code"));
         Assert.Equal(PaymentStatus.Succeeded, succeeded.Status);
     }
 

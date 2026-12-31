@@ -3,13 +3,13 @@ using PaymentsLedger.Domain.Payments;
 using PaymentsLedger.Infrastructure.Gateways;
 using PaymentsLedger.Infrastructure.Payments;
 using PaymentsLedger.Infrastructure.Persistence;
-using PaymentsLedger.Worker.Charges;
+using PaymentsLedger.Worker.Processing;
 
 namespace PaymentsLedger.Worker.Recovery;
 
 /// <summary>
-/// Resolves payments left in processing, for example after a timeout or a crash. It asks the gateway about each
-/// one, waiting longer every time. A payment is never failed because of its age: only the gateway can decide that.
+/// Resolves payments and refunds left in processing, for example after a timeout or a crash. It asks the gateway
+/// about each one, waiting longer every time. Nothing is failed because of its age: only the gateway can decide.
 /// </summary>
 public sealed class RecoverySweep(
     IServiceScopeFactory scopeFactory, TimeProvider timeProvider, WorkerOptions options, ILogger<RecoverySweep> logger)
@@ -27,9 +27,9 @@ public sealed class RecoverySweep(
         {
             try
             {
-                while (await RunOnceAsync(stoppingToken) == BatchSize)
+                while (await RunOnceAsync(stoppingToken))
                 {
-                    // A full batch means there may be more to check.
+                    // There may be more to check.
                 }
             }
             catch (Exception exception) when (!stoppingToken.IsCancellationRequested)
@@ -39,61 +39,92 @@ public sealed class RecoverySweep(
         }
     }
 
-    /// <summary>Checks one batch of the payments that are due now, and returns how many there were.</summary>
-    public async Task<int> RunOnceAsync(CancellationToken cancellationToken)
+    /// <summary>Checks one batch of the payments and one of the refunds that are due now.</summary>
+    /// <returns>True if a batch was full, so there may be more.</returns>
+    public async Task<bool> RunOnceAsync(CancellationToken cancellationToken)
     {
-        var charges = await ClaimAsync(cancellationToken);
+        var charges = await ClaimPaymentsAsync(cancellationToken);
+        var refunds = await ClaimRefundsAsync(cancellationToken);
         await Parallel.ForEachAsync(
-            charges,
+            charges.Concat(refunds),
             new ParallelOptions { MaxDegreeOfParallelism = Concurrency, CancellationToken = cancellationToken },
-            async (charge, token) => await CheckAsync(charge, token));
+            async (request, token) => await CheckAsync(request, token));
 
-        return charges.Count;
+        return charges.Count == BatchSize || refunds.Count == BatchSize;
     }
 
-    // Only this gateway's payments: another one would not know the charge, and submitting it would charge twice.
-    // Scheduling the next check before asking the gateway keeps other workers away from the same payments,
-    // and a crash after this point only delays the check.
-    private async Task<List<GatewayCharge>> ClaimAsync(CancellationToken cancellationToken)
-    {
-        await using var scope = scopeFactory.CreateAsyncScope();
-        var context = scope.ServiceProvider.GetRequiredService<PaymentsDbContext>();
-        await using var transaction = await context.Database.BeginTransactionAsync(cancellationToken);
-        var now = timeProvider.GetUtcNow();
-
-        var payments = await context.Payments.FromSql(
+    // Only this gateway's operations: another one would not know them, and submitting them would charge twice.
+    private Task<List<GatewayRequest>> ClaimPaymentsAsync(CancellationToken cancellationToken) => ClaimAsync(
+        (context, now) => context.Payments.FromSql(
             $"""
             SELECT * FROM payments
             WHERE status = 'processing' AND next_check_at <= {now} AND provider = {FakeGatewayClient.Provider}
             ORDER BY next_check_at
             LIMIT {BatchSize}
             FOR UPDATE SKIP LOCKED
-            """).ToListAsync(cancellationToken);
+            """).ToListAsync(cancellationToken),
+        GatewayCharge.For, cancellationToken);
 
-        foreach (var payment in payments)
+    private Task<List<GatewayRequest>> ClaimRefundsAsync(CancellationToken cancellationToken) => ClaimAsync(
+        async (context, now) =>
         {
-            payment.ScheduleNextCheck(now, options.FirstCheckDelay, options.MaxCheckDelay);
+            var refunds = await context.Refunds.FromSql(
+                $"""
+                SELECT refunds.* FROM refunds
+                JOIN payments ON payments.id = refunds.payment_id
+                WHERE refunds.status = 'processing' AND refunds.next_check_at <= {now}
+                    AND payments.provider = {FakeGatewayClient.Provider}
+                ORDER BY refunds.next_check_at
+                LIMIT {BatchSize}
+                FOR UPDATE OF refunds SKIP LOCKED
+                """).ToListAsync(cancellationToken);
+
+            // Entity Framework connects each refund to its payment.
+            var paymentIds = refunds.Select(refund => refund.PaymentId).ToArray();
+            await context.Payments.Where(payment => paymentIds.Contains(payment.Id)).LoadAsync(cancellationToken);
+            return refunds;
+        },
+        GatewayRefund.For, cancellationToken);
+
+    // Scheduling the next check before asking the gateway keeps other workers away from the same rows,
+    // and a crash after this point only delays the check.
+    private async Task<List<GatewayRequest>> ClaimAsync<TOperation>(
+        Func<PaymentsDbContext, DateTimeOffset, Task<List<TOperation>>> lockDue,
+        Func<TOperation, GatewayRequest> toRequest, CancellationToken cancellationToken)
+        where TOperation : GatewayOperation
+    {
+        await using var scope = scopeFactory.CreateAsyncScope();
+        var context = scope.ServiceProvider.GetRequiredService<PaymentsDbContext>();
+        await using var transaction = await context.Database.BeginTransactionAsync(cancellationToken);
+        var now = timeProvider.GetUtcNow();
+        var operations = await lockDue(context, now);
+
+        foreach (var operation in operations)
+        {
+            operation.ScheduleNextCheck(now, options.FirstCheckDelay, options.MaxCheckDelay);
         }
 
         await context.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
 
-        return payments.ConvertAll(GatewayCharge.For);
+        return operations.ConvertAll(operation => toRequest(operation));
     }
 
-    private async Task CheckAsync(GatewayCharge charge, CancellationToken cancellationToken)
+    private async Task CheckAsync(GatewayRequest request, CancellationToken cancellationToken)
     {
         try
         {
             await using var scope = scopeFactory.CreateAsyncScope();
-            var result = await scope.ServiceProvider.GetRequiredService<IPaymentGateway>()
-                .ResumeChargeAsync(charge, cancellationToken);
-            await scope.ServiceProvider.GetRequiredService<PaymentResults>()
-                .RecordAsync(charge.Reference, result, cancellationToken);
+            var services = scope.ServiceProvider;
+            var result = await services.GetRequiredService<IPaymentGateway>().ResumeAsync(request, cancellationToken);
+
+            await (request is GatewayRefund
+                ? services.GetRequiredService<RefundResults>().RecordAsync(request.Reference, result, cancellationToken)
+                : services.GetRequiredService<PaymentResults>().RecordAsync(request.Reference, result, cancellationToken));
         }
         catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
         {
-            logger.LogError(exception, "Payment {PaymentId} could not be checked", charge.Reference);
+            logger.LogError(exception, "{Reference} could not be checked", request.Reference);
         }
     }
 }
