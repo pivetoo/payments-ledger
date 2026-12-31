@@ -54,6 +54,9 @@ public sealed partial class Payment
     /// <summary>When to ask the gateway again, while the result is not known.</summary>
     public DateTimeOffset? NextCheckAt { get; private set; }
 
+    /// <summary>How many checks have been scheduled after the first one.</summary>
+    public int GatewayChecks { get; private set; }
+
     public DateTimeOffset CreatedAt { get; private set; }
 
     public static Payment Create(
@@ -92,6 +95,20 @@ public sealed partial class Payment
     {
         MoveTo(PaymentStatus.Processing, from: PaymentStatus.Pending);
         NextCheckAt = nextCheckAt;
+    }
+
+    /// <summary>Waits twice as long as the last time, up to a maximum.</summary>
+    public void ScheduleNextCheck(DateTimeOffset now, TimeSpan firstDelay, TimeSpan maxDelay)
+    {
+        if (Status != PaymentStatus.Processing)
+        {
+            throw new InvalidOperationException($"Payment {Id} is {Status} and needs no check.");
+        }
+
+        GatewayChecks++;
+        // The exponent is limited because the number of checks is not.
+        var delay = firstDelay * Math.Pow(2, Math.Min(GatewayChecks, 20));
+        NextCheckAt = now + (delay < maxDelay ? delay : maxDelay);
     }
 
     public void Succeed(string gatewayReference)

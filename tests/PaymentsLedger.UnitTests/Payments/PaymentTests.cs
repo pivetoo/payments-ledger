@@ -81,6 +81,31 @@ public class PaymentTests
         Assert.Equal(PaymentStatus.Succeeded, succeeded.Status);
     }
 
+    [Fact]
+    public void Checks_wait_longer_each_time_up_to_the_maximum()
+    {
+        var first = TimeSpan.FromMinutes(1);
+        var maximum = TimeSpan.FromHours(1);
+        var payment = Create();
+        payment.StartProcessing(Now + first);
+
+        var minutes = new List<double>();
+        for (var i = 0; i < 8; i++)
+        {
+            payment.ScheduleNextCheck(Now, first, maximum);
+            minutes.Add((payment.NextCheckAt!.Value - Now).TotalMinutes);
+        }
+
+        Assert.Equal([2, 4, 8, 16, 32, 60, 60, 60], minutes);
+    }
+
+    [Fact]
+    public void Only_payments_in_processing_are_checked()
+    {
+        Assert.Throws<InvalidOperationException>(
+            () => Create().ScheduleNextCheck(Now, TimeSpan.FromMinutes(1), TimeSpan.FromHours(1)));
+    }
+
     private static Payment Create(long amount = 10_000, string token = "tok_success") =>
         Payment.Create(Merchant, amount, Currency.BRL, "order-1", token, "fake", Now);
 }

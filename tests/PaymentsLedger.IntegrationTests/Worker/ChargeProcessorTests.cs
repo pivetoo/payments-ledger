@@ -1,9 +1,5 @@
-using System.Net.Http.Json;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Hosting;
 using PaymentsLedger.Domain.Payments;
-using PaymentsLedger.Worker.Charges;
 
 namespace PaymentsLedger.IntegrationTests.Worker;
 
@@ -151,23 +147,10 @@ public sealed class ChargeProcessorTests(PostgresFixture postgres, RabbitMqFixtu
         Assert.Equal(0, await CountInboxAsync());
     }
 
-    private static async Task ProcessAsync(IHost worker, Guid messageId, Guid paymentId)
-    {
-        await using var scope = worker.Services.CreateAsyncScope();
-        await scope.ServiceProvider.GetRequiredService<ChargeProcessor>()
-            .ProcessAsync(messageId, paymentId, CancellationToken);
-    }
-
     private async Task<string[]> GetEventTypesAsync()
     {
         await using var context = CreateContext();
         return await context.OutboxMessages.OrderBy(row => row.Type).Select(row => row.Type)
             .ToArrayAsync(CancellationToken);
-    }
-
-    private async Task<Dictionary<Guid, int>?> GetGatewayChargesAsync()
-    {
-        using var client = CreateGatewayClient();
-        return await client.GetFromJsonAsync<Dictionary<Guid, int>>("/stats/charges", CancellationToken);
     }
 }

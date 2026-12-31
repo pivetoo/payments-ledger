@@ -3,9 +3,11 @@ using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using PaymentsLedger.Api;
 using PaymentsLedger.Api.Auth;
+using PaymentsLedger.Api.Gateways;
 using PaymentsLedger.Api.Idempotency;
 using PaymentsLedger.Api.Payments;
 using PaymentsLedger.Infrastructure;
+using PaymentsLedger.Infrastructure.Gateways;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -13,6 +15,7 @@ var builder = WebApplication.CreateBuilder(args);
 builder.Logging.AddFilter("Microsoft.AspNetCore.Hosting.Diagnostics", LogLevel.Warning);
 
 builder.Services.AddInfrastructure(builder.Configuration);
+builder.Services.AddFakeGateway(builder.Configuration, TimeSpan.FromSeconds(10));
 builder.Services.AddMerchantAuthentication(builder.Configuration, builder.Environment);
 builder.Services.AddScoped<IdempotencyHandler>();
 builder.Services.AddProblemDetails();
@@ -54,5 +57,6 @@ app.MapHealthChecks("/health/ready", new HealthCheckOptions
 app.MapOpenApi().AllowAnonymous();
 app.MapTokenEndpoint();
 app.MapPaymentEndpoints();
+app.MapGatewayWebhooks();
 
 app.Run();

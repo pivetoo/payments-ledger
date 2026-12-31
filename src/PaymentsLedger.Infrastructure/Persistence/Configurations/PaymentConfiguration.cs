@@ -25,6 +25,9 @@ internal sealed class PaymentConfiguration : IEntityTypeConfiguration<Payment>
 
         builder.HasIndex(payment => new { payment.Provider, payment.GatewayReference }).IsUnique();
 
+        // Serves the recovery sweep. It only holds payments without a final status, so it stays small.
+        builder.HasIndex(payment => payment.NextCheckAt).HasFilter("status = 'processing'");
+
         // Serves the merchant's list, newest first.
         builder.HasIndex(payment => new { payment.MerchantId, payment.Id });
     }
