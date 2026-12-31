@@ -30,7 +30,7 @@ public static class AuthenticationSetup
                     .DisableAccessTokenEncryption()
                     .DisableTokenStorage()
                     // Required by OpenIddict, but only used for token types this API does not issue.
-                    .AddEphemeralEncryptionKey();
+                    .AddEncryptionKey(new SymmetricSecurityKey(RandomNumberGenerator.GetBytes(32)));
 
                 // Without a fixed issuer, a token would only be valid on the host name that issued it.
                 var issuer = configuration["Auth:Issuer"];
@@ -47,12 +47,22 @@ public static class AuthenticationSetup
 
                 if (environment.IsDevelopment())
                 {
-                    options.AddEphemeralSigningKey();
                     aspNetCore.DisableTransportSecurityRequirement();
+                }
+
+                var signingKey = configuration["Auth:SigningKeyPem"];
+                if (!string.IsNullOrWhiteSpace(signingKey))
+                {
+                    options.AddSigningKey(ReadSigningKey(signingKey));
+                }
+                else if (environment.IsDevelopment())
+                {
+                    options.AddEphemeralSigningKey();
                 }
                 else
                 {
-                    options.AddSigningKey(LoadSigningKey(configuration));
+                    throw new InvalidOperationException(
+                        "Setting 'Auth:SigningKeyPem' is required outside development.");
                 }
             })
             .AddValidation(options =>
@@ -105,16 +115,8 @@ public static class AuthenticationSetup
             authenticationScheme: OpenIddictServerAspNetCoreDefaults.AuthenticationScheme);
     }
 
-    private static RsaSecurityKey LoadSigningKey(IConfiguration configuration)
+    private static RsaSecurityKey ReadSigningKey(string pem)
     {
-        const string setting = "Auth:SigningKeyPem";
-        var pem = configuration[setting];
-
-        if (string.IsNullOrWhiteSpace(pem))
-        {
-            throw new InvalidOperationException($"Setting '{setting}' is required outside development.");
-        }
-
         var rsa = RSA.Create();
         rsa.ImportFromPem(pem);
         return new RsaSecurityKey(rsa);
