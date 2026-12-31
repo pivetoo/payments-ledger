@@ -21,7 +21,12 @@ public static class DependencyInjection
 
         services.AddSingleton(TimeProvider.System);
         services.AddSingleton(_ => NpgsqlDataSource.Create(postgres));
-        services.AddSingleton<IConnectionFactory>(new ConnectionFactory { Uri = new Uri(rabbitMq) });
+        services.AddSingleton<IConnectionFactory>(new ConnectionFactory
+        {
+            Uri = new Uri(rabbitMq),
+            // The worker rebuilds its connections itself, so there is a single recovery path.
+            AutomaticRecoveryEnabled = false
+        });
 
         services.AddDbContext<PaymentsDbContext>((provider, options) =>
         {

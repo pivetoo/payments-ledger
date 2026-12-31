@@ -7,6 +7,36 @@ namespace PaymentsLedger.IntegrationTests.Api;
 public sealed class PaymentsTests(PostgresFixture postgres) : ApiTestBase(postgres)
 {
     [Fact]
+    public async Task Stores_the_event_together_with_the_payment()
+    {
+        using var client = await CreateClientAsync();
+
+        using var response = await PostPaymentAsync(client, "key-1", PaymentRequest());
+
+        var id = (await ReadJsonAsync(response)).GetProperty("id").GetGuid();
+        await using var context = CreateContext();
+        var message = await context.OutboxMessages.SingleAsync(CancellationToken);
+        Assert.Equal("payment.created", message.Type);
+        Assert.Equal($$"""{"payment_id":"{{id}}"}""", message.Payload);
+        Assert.Null(message.PublishedAt);
+    }
+
+    [Fact]
+    public async Task Stores_nothing_when_the_event_cannot_be_stored()
+    {
+        using var client = await CreateClientAsync();
+        await using var context = CreateContext();
+        await context.Database.ExecuteSqlRawAsync(
+            "ALTER TABLE outbox_messages ADD CONSTRAINT ck_reject CHECK (false)", CancellationToken);
+
+        using var response = await PostPaymentAsync(client, "key-1", PaymentRequest());
+
+        Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
+        Assert.Equal(0, await context.Payments.CountAsync(CancellationToken));
+        Assert.Equal(0, await context.IdempotencyRecords.CountAsync(CancellationToken));
+    }
+
+    [Fact]
     public async Task Creates_a_pending_payment()
     {
         using var client = await CreateClientAsync();

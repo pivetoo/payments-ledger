@@ -12,5 +12,6 @@ internal sealed class IdempotencyRecordConfiguration : IEntityTypeConfiguration<
         builder.HasKey(record => new { record.MerchantId, record.Key });
         builder.HasOne<Merchant>().WithMany().HasForeignKey(record => record.MerchantId)
             .OnDelete(DeleteBehavior.Restrict);
+        builder.HasIndex(record => record.ExpiresAt);
     }
 }

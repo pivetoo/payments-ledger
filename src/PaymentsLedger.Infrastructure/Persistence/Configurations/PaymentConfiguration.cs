@@ -23,6 +23,8 @@ internal sealed class PaymentConfiguration : IEntityTypeConfiguration<Payment>
         builder.HasOne<Merchant>().WithMany().HasForeignKey(payment => payment.MerchantId)
             .OnDelete(DeleteBehavior.Restrict);
 
+        builder.HasIndex(payment => new { payment.Provider, payment.GatewayReference }).IsUnique();
+
         // Serves the merchant's list, newest first.
         builder.HasIndex(payment => new { payment.MerchantId, payment.Id });
     }

@@ -27,7 +27,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: docker compose up --build --detach --wait --wait-timeout 180
-      - run: curl --fail --silent --show-error http://127.0.0.1:8080/health/ready
+      - run: sh scripts/smoke-test.sh
       - if: failure()
         run: docker compose logs
 

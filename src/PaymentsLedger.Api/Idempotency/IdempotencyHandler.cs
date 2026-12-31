@@ -51,7 +51,7 @@ public sealed class IdempotencyHandler(
                 statusCode: StatusCodes.Status409Conflict);
         }
 
-        var record = await context.IdempotencyRecords
+        var record = await context.IdempotencyRecords.AsNoTracking()
             .SingleOrDefaultAsync(row => row.MerchantId == merchantId && row.Key == key, cancellationToken);
         var now = timeProvider.GetUtcNow();
 
@@ -66,8 +66,10 @@ public sealed class IdempotencyHandler(
 
         if (record is not null)
         {
-            context.IdempotencyRecords.Remove(record);
-            await context.SaveChangesAsync(cancellationToken);
+            // A direct delete does not mind if the worker's cleanup removed the row first.
+            await context.IdempotencyRecords
+                .Where(row => row.MerchantId == merchantId && row.Key == key)
+                .ExecuteDeleteAsync(cancellationToken);
         }
 
         var resource = await create(cancellationToken);

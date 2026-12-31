@@ -1,8 +1,12 @@
-using PaymentsLedger.Infrastructure;
+namespace PaymentsLedger.Worker;
 
-var builder = Host.CreateApplicationBuilder(args);
-builder.Services.AddInfrastructure(builder.Configuration);
+public sealed class Program
+{
+    public static void Main(string[] args)
+    {
+        var builder = Host.CreateApplicationBuilder(args);
+        builder.Services.AddWorker(builder.Configuration);
 
-var host = builder.Build();
-
-host.Run();
+        builder.Build().Run();
+    }
+}
