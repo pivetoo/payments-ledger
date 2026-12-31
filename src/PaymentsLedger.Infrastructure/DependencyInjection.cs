@@ -19,12 +19,15 @@ public static class DependencyInjection
         var postgres = GetRequiredConnectionString(configuration, "Postgres");
         var rabbitMq = GetRequiredConnectionString(configuration, "RabbitMq");
 
+        services.AddSingleton(TimeProvider.System);
         services.AddSingleton(_ => NpgsqlDataSource.Create(postgres));
         services.AddSingleton<IConnectionFactory>(new ConnectionFactory { Uri = new Uri(rabbitMq) });
 
-        services.AddDbContext<PaymentsDbContext>((provider, options) => options
-            .UseNpgsql(provider.GetRequiredService<NpgsqlDataSource>())
-            .UseSnakeCaseNamingConvention());
+        services.AddDbContext<PaymentsDbContext>((provider, options) =>
+        {
+            options.UseNpgsql(provider.GetRequiredService<NpgsqlDataSource>());
+            PaymentsDbContext.ConfigureModel(options);
+        });
         services.AddScoped<LedgerWriter>();
         services.AddScoped<LedgerBalances>();
 

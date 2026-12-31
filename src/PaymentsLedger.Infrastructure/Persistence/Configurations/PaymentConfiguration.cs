@@ -1,0 +1,29 @@
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Metadata.Builders;
+using PaymentsLedger.Domain.Ledger;
+using PaymentsLedger.Domain.Merchants;
+using PaymentsLedger.Domain.Payments;
+
+namespace PaymentsLedger.Infrastructure.Persistence.Configurations;
+
+internal sealed class PaymentConfiguration : IEntityTypeConfiguration<Payment>
+{
+    public void Configure(EntityTypeBuilder<Payment> builder)
+    {
+        builder.ToTable("payments", table =>
+        {
+            table.HasCheckConstraint("ck_payments_amount", "amount > 0");
+            table.HasCheckConstraint("ck_payments_fee_amount", "fee_amount BETWEEN 0 AND amount");
+            table.HasCheckConstraint("ck_payments_refunded_amount", "refunded_amount BETWEEN 0 AND amount");
+            table.HasCheckConstraint("ck_payments_currency", EnumText<Currency>.CheckSql("currency"));
+            table.HasCheckConstraint("ck_payments_status", EnumText<PaymentStatus>.CheckSql("status"));
+        });
+
+        builder.Property(payment => payment.Id).ValueGeneratedNever();
+        builder.HasOne<Merchant>().WithMany().HasForeignKey(payment => payment.MerchantId)
+            .OnDelete(DeleteBehavior.Restrict);
+
+        // Serves the merchant's list, newest first.
+        builder.HasIndex(payment => new { payment.MerchantId, payment.Id });
+    }
+}

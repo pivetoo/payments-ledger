@@ -35,11 +35,12 @@ public sealed class PostgresFixture : IAsyncLifetime
         return ConnectionStringFor(name);
     }
 
-    public static PaymentsDbContext CreateContext(string connectionString) =>
-        new(new DbContextOptionsBuilder<PaymentsDbContext>()
-            .UseNpgsql(connectionString)
-            .UseSnakeCaseNamingConvention()
-            .Options);
+    public static PaymentsDbContext CreateContext(string connectionString)
+    {
+        var options = new DbContextOptionsBuilder<PaymentsDbContext>().UseNpgsql(connectionString);
+        PaymentsDbContext.ConfigureModel(options);
+        return new PaymentsDbContext(options.Options);
+    }
 
     // Pooling keeps connections open, and PostgreSQL cannot copy a template that is in use.
     private string ConnectionStringFor(string database) =>

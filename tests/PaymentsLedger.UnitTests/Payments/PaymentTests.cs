@@ -31,6 +31,7 @@ public class PaymentTests
     [Theory]
     [InlineData("4242424242424242")]
     [InlineData("tok_")]
+    [InlineData("tok_4242424242424242")]
     [InlineData("tok_with space")]
     [InlineData("tok_success\n")]
     public void Rejects_anything_that_is_not_a_test_token(string token) =>
