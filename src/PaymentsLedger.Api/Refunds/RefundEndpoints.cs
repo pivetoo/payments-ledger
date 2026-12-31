@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using PaymentsLedger.Api.Auth;
@@ -11,8 +12,25 @@ using PaymentsLedger.Infrastructure.Persistence;
 
 namespace PaymentsLedger.Api.Refunds;
 
-/// <param name="Amount">In minor units. Leave it out to refund everything that remains.</param>
-public sealed record CreateRefundRequest(long? Amount);
+public sealed record CreateRefundRequest
+{
+    /// <summary>In minor units. Leave it out to refund everything that remains.</summary>
+    public long? Amount
+    {
+        get;
+        init
+        {
+            field = value;
+            HasNullAmount = value is null;
+        }
+    }
+
+    /// <summary>
+    /// True for <c>"amount": null</c>, which is more likely a mistake in the client than a full refund.
+    /// </summary>
+    [JsonIgnore]
+    public bool HasNullAmount { get; private init; }
+}
 
 public sealed record RefundResponse(Guid Id, Guid PaymentId, string Status, long Amount, string Currency)
 {
@@ -48,7 +66,7 @@ public static class RefundEndpoints
 
     private static async Task<IResult> CreateAsync(
         Guid id,
-        CreateRefundRequest? request,
+        CreateRefundRequest request,
         [FromHeader(Name = IdempotencyHandler.HeaderName)] string? idempotencyKey,
         ClaimsPrincipal user,
         IdempotencyHandler idempotency,
@@ -56,13 +74,11 @@ public static class RefundEndpoints
         TimeProvider timeProvider,
         CancellationToken cancellationToken)
     {
-        // An empty body is the same as an empty object: refund everything that remains.
-        request ??= new CreateRefundRequest(Amount: null);
         var errors = new Dictionary<string, string[]>();
 
-        if (request.Amount is < 1 or > Payment.MaxAmount)
+        if (request.HasNullAmount || request.Amount is < 1 or > Payment.MaxAmount)
         {
-            errors["amount"] = [$"Must be an integer in minor units, from 1 to {Payment.MaxAmount}."];
+            errors["amount"] = [$"Must be an integer in minor units, from 1 to {Payment.MaxAmount}, or left out."];
         }
 
         if (!IdempotencyHandler.IsValidKey(idempotencyKey))

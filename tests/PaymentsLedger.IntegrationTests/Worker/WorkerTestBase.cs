@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Json;
+using System.Text;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
@@ -16,6 +17,7 @@ using PaymentsLedger.Infrastructure.Persistence;
 using PaymentsLedger.Worker;
 using PaymentsLedger.Worker.Charges;
 using PaymentsLedger.Worker.Refunds;
+using RabbitMQ.Client;
 
 namespace PaymentsLedger.IntegrationTests.Worker;
 
@@ -68,6 +70,8 @@ public abstract class WorkerTestBase(PostgresFixture postgres, RabbitMqFixture r
 
     /// <summary>The API's answers to the gateway's notifications, which are lost unless an API is connected.</summary>
     protected int[] Notifications => [.. _notifications.Answers];
+
+    protected int NotificationsReceived => Volatile.Read(ref _notifications.Received);
 
     protected void SendNotificationsTo(ApiFactory api, bool firstTimesOut = false)
     {
@@ -268,6 +272,26 @@ public abstract class WorkerTestBase(PostgresFixture postgres, RabbitMqFixture r
         return await client.GetFromJsonAsync<Dictionary<Guid, int>>("/stats/charges", CancellationToken);
     }
 
+    protected Task<IConnection> ConnectAsync() =>
+        new ConnectionFactory { Uri = new Uri(RabbitMqUri) }.CreateConnectionAsync(CancellationToken);
+
+    protected async Task PublishAsync(string type, string messageId, string body)
+    {
+        await using var connection = await ConnectAsync();
+        await using var channel = await connection.CreateChannelAsync(
+            new CreateChannelOptions(true, true), CancellationToken);
+        await Topology.DeclareAsync(channel, CancellationToken);
+        await channel.BasicPublishAsync(Topology.Exchange, type, mandatory: true,
+            new BasicProperties { MessageId = messageId }, Encoding.UTF8.GetBytes(body), CancellationToken);
+    }
+
+    protected async Task<uint> CountMessagesAsync(string queue)
+    {
+        await using var connection = await ConnectAsync();
+        await using var channel = await connection.CreateChannelAsync(cancellationToken: CancellationToken);
+        return await channel.MessageCountAsync(queue, CancellationToken);
+    }
+
     protected async Task<int> CountInboxAsync()
     {
         await using var context = CreateContext();
@@ -323,11 +347,16 @@ public sealed class NotificationTraffic : HttpMessageHandler
 
     public bool TimeOutNext { get; set; }
 
+    /// <summary>Counts every notification, with or without an API connected.</summary>
+    public int Received;
+
     public ConcurrentQueue<int> Answers { get; } = new();
 
     protected override async Task<HttpResponseMessage> SendAsync(
         HttpRequestMessage request, CancellationToken cancellationToken)
     {
+        Interlocked.Increment(ref Received);
+
         if (Api is null)
         {
             return new HttpResponseMessage(HttpStatusCode.NoContent);
