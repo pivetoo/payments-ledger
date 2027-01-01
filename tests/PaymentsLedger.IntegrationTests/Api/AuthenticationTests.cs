@@ -143,7 +143,7 @@ public sealed class AuthenticationTests(PostgresFixture postgres) : ApiTestBase(
     [Fact]
     public async Task Seeding_twice_does_not_duplicate_merchants()
     {
-        await Services.SeedMerchantsAsync();
+        await Services.SeedClientsAsync();
 
         await using var context = CreateContext();
         Assert.Equal(2, await context.Merchants.CountAsync(CancellationToken));

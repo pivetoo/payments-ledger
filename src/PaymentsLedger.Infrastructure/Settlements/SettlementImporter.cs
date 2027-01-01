@@ -1,0 +1,135 @@
+using Microsoft.EntityFrameworkCore;
+using PaymentsLedger.Domain.Ledger;
+using PaymentsLedger.Domain.Payments;
+using PaymentsLedger.Domain.Settlements;
+using PaymentsLedger.Infrastructure.Persistence;
+
+namespace PaymentsLedger.Infrastructure.Settlements;
+
+/// <param name="EarlierLinesResolved">Lines of earlier files that were missing in the ledger and no longer are.</param>
+public sealed record SettlementImport(Settlement Settlement, int EarlierLinesResolved);
+
+/// <summary>
+/// Compares a settlement file with the payments and refunds, and posts what agrees. Differences are only recorded:
+/// deciding what to do about them is up to a person.
+/// </summary>
+public sealed class SettlementImporter(PaymentsDbContext context, LedgerWriter ledger, TimeProvider timeProvider)
+{
+    private sealed record Operation(Guid Id, string GatewayReference, long Amount, Currency Currency);
+
+    /// <returns>Null if the same file was already imported.</returns>
+    public async Task<SettlementImport?> ImportAsync(
+        string provider, byte[] fileHash, IReadOnlyList<SettlementEntry> entries, CancellationToken cancellationToken)
+    {
+        await using var transaction = await context.Database.BeginTransactionAsync(cancellationToken);
+
+        // One import at a time, so that two files cannot settle the same payment.
+        await context.Database.ExecuteSqlAsync(
+            $"SELECT pg_advisory_xact_lock(hashtextextended('settlements', 0))", cancellationToken);
+
+        if (await context.Settlements.AnyAsync(row => row.FileHash == fileHash, cancellationToken))
+        {
+            return null;
+        }
+
+        var settlement = new Settlement(provider, fileHash, entries, timeProvider.GetUtcNow());
+
+        // A payment recovered after a timeout can be in a file before its success is recorded here.
+        var earlierLines = await context.SettlementLines
+            .Where(line => line.Result == SettlementResult.MissingInLedger)
+            .Join(
+                context.Settlements.Where(row => row.Provider == provider),
+                line => line.SettlementId, row => row.Id, (line, _) => line)
+            .OrderBy(line => line.SettlementId).ThenBy(line => line.LineNumber)
+            .ToListAsync(cancellationToken);
+
+        await EvaluateAsync(provider, [.. earlierLines, .. settlement.Lines], cancellationToken);
+
+        context.Settlements.Add(settlement);
+        await context.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+
+        return new SettlementImport(
+            settlement, earlierLines.Count(line => line.Result != SettlementResult.MissingInLedger));
+    }
+
+    private async Task EvaluateAsync(
+        string provider, List<SettlementLine> lines, CancellationToken cancellationToken)
+    {
+        var charges = await FindChargesAsync(provider, References(lines, SettlementLineType.Charge), cancellationToken);
+        var refunds = await FindRefundsAsync(provider, References(lines, SettlementLineType.Refund), cancellationToken);
+        var settled = await FindSettledAsync([.. charges.Values, .. refunds.Values], cancellationToken);
+        var journals = new List<Journal>();
+
+        foreach (var line in lines)
+        {
+            var operation = (line.Type == SettlementLineType.Charge ? charges : refunds)
+                .GetValueOrDefault(line.GatewayReference);
+
+            if (operation is null)
+            {
+                continue; // It stays missing in the ledger.
+            }
+
+            if (settled.Contains(operation.Id))
+            {
+                line.SetResult(SettlementResult.AlreadySettled, operation.Id);
+            }
+            else if (line.GrossAmount != operation.Amount || line.Currency != operation.Currency)
+            {
+                line.SetResult(SettlementResult.AmountMismatch, operation.Id);
+            }
+            else
+            {
+                line.SetResult(SettlementResult.Matched, operation.Id);
+                settled.Add(operation.Id);
+                journals.Add(line.Type == SettlementLineType.Charge
+                    ? LedgerJournals.PaymentSettled(
+                        operation.Id, line.GrossAmount, line.FeeAmount, line.Currency, line.SettledAt)
+                    : LedgerJournals.RefundSettled(
+                        operation.Id, line.GrossAmount, line.FeeAmount, line.Currency, line.SettledAt));
+            }
+        }
+
+        await ledger.AddAsync(journals, cancellationToken);
+    }
+
+    private static string[] References(List<SettlementLine> lines, SettlementLineType type) =>
+        [.. lines.Where(line => line.Type == type).Select(line => line.GatewayReference).Distinct()];
+
+    private async Task<Dictionary<string, Operation>> FindChargesAsync(
+        string provider, string[] references, CancellationToken cancellationToken) =>
+        ByReference(await context.Payments
+            .Where(payment => payment.Provider == provider && payment.Status == PaymentStatus.Succeeded
+                && references.Contains(payment.GatewayReference!))
+            .Select(payment => new Operation(
+                payment.Id, payment.GatewayReference!, payment.Amount, payment.Currency))
+            .ToListAsync(cancellationToken));
+
+    private async Task<Dictionary<string, Operation>> FindRefundsAsync(
+        string provider, string[] references, CancellationToken cancellationToken) =>
+        ByReference(await context.Refunds
+            .Where(refund => refund.Payment.Provider == provider && refund.Status == PaymentStatus.Succeeded
+                && references.Contains(refund.GatewayReference!))
+            .Select(refund => new Operation(
+                refund.Id, refund.GatewayReference!, refund.Amount, refund.Payment.Currency))
+            .ToListAsync(cancellationToken));
+
+    // The database does not prevent two refunds with one reference. The first is settled and the other one is
+    // never found in a file, so nothing is hidden.
+    private static Dictionary<string, Operation> ByReference(List<Operation> operations) =>
+        operations.GroupBy(operation => operation.GatewayReference)
+            .ToDictionary(group => group.Key, group => group.MinBy(operation => operation.Id)!);
+
+    private async Task<HashSet<Guid>> FindSettledAsync(Operation[] operations, CancellationToken cancellationToken)
+    {
+        var ids = operations.Select(operation => operation.Id).ToArray();
+
+        return await context.LedgerJournals
+            .Where(journal => ids.Contains(journal.SourceId)
+                && (journal.EventType == JournalEventType.PaymentSettled
+                    || journal.EventType == JournalEventType.RefundSettled))
+            .Select(journal => journal.SourceId)
+            .ToHashSetAsync(cancellationToken);
+    }
+}

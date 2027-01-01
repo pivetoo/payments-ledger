@@ -2,7 +2,7 @@
 
 A payments API built around a double-entry ledger, designed to stay correct when things fail: no duplicate charges, no lost cents, no lost events.
 
-**Status:** early development. Payments are created, charged at a simulated gateway and posted to the ledger. Payments can be refunded in full or in part. Charges and refunds recover on their own from timeouts, gateway errors and crashes. Merchants are told about results through signed webhooks. Settlement and reconciliation come next. See the [design document](docs/specs/2026-12-30-payments-ledger-design.md) for what is being built and why.
+**Status:** early development. Payments are created, charged at a simulated gateway and posted to the ledger. Payments can be refunded in full or in part. Charges and refunds recover on their own from timeouts, gateway errors and crashes. Merchants are told about results through signed webhooks. The gateway's settlement files are imported and compared with the ledger. Metrics and load tests come next. See the [design document](docs/specs/2026-12-30-payments-ledger-design.md) for what is being built and why.
 
 > This is a study project. It is not PCI certified and must not be used to process real payments.
 
@@ -36,7 +36,7 @@ docker compose up --build
 
 ### Create a payment
 
-Two sample merchants are created on the first run: `acme` and `globex`, both with the secret `local_only`. To choose other secrets, set `ACME_CLIENT_SECRET` and `GLOBEX_CLIENT_SECRET` before that run; existing merchants are never changed.
+Two sample merchants are created on the first run: `acme` and `globex`, both with the secret `local_only`. To choose other secrets, set `ACME_CLIENT_SECRET` and `GLOBEX_CLIENT_SECRET` before that run; existing merchants are never changed. An admin client, `finance`, is created the same way, with its secret in `FINANCE_CLIENT_SECRET`.
 
 ```sh
 TOKEN=$(curl -s http://localhost:8080/connect/token \
@@ -78,6 +78,8 @@ curl -i http://localhost:8080/v1/webhook-endpoints \
 
 curl http://localhost:8080/v1/webhook-deliveries -H "Authorization: Bearer $TOKEN"
 ```
+
+To compare the ledger with the gateway, see [Settlement and reconciliation](#settlement-and-reconciliation).
 
 With the services running, `sh scripts/smoke-test.sh` checks this flow, including a gateway that never answers, a worker killed after the gateway charged and a payment created while RabbitMQ is stopped. Start the services with `FIRST_CHECK_DELAY=00:00:15` to make it faster.
 
@@ -208,6 +210,56 @@ INSERT INTO received_events (id) VALUES (@id) ON CONFLICT DO NOTHING;
 A merchant chooses the address, so it must not become a way into the internal network. Outside development only `https` is accepted. The worker checks the IP address at the moment it connects, after resolving the name, and refuses private, local and reserved ones. Checking only at registration would not be enough, because the name can point somewhere else later.
 
 **Known limitation:** an endpoint cannot be listed, changed or removed through the API. If a secret is lost or leaks, registering the address again gives a new one, but the old endpoint keeps sending its own copy of every event.
+
+## Settlement and reconciliation
+
+An approved charge is a promise: the gateway still owes the money. Later it pays and sends a settlement file, which says how much it paid for each charge and what it kept as a fee. Importing that file answers two questions: did we receive everything we expected, and does the gateway agree with our records?
+
+The file is a CSV with amounts in minor units:
+
+```csv
+gateway_reference,type,gross_amount,fee_amount,net_amount,currency,settled_at
+ch_5d41402abc4b,charge,10000,250,9750,BRL,2027-01-15T12:00:00Z
+re_7d793037a076,refund,3000,0,-3000,BRL,2027-01-15T12:00:00Z
+```
+
+Only admins can import files and read reports. They are separate clients with the scope `ledger:admin`, which merchants cannot request, and they have no access to merchant endpoints. After creating a few payments, ask the fake gateway for a file with some planted errors and import it:
+
+```sh
+docker compose exec -T fake-gateway \
+  wget -qO- "http://127.0.0.1:8080/settlements?discrepancies=true" > settlement.csv
+
+ADMIN_TOKEN=$(curl -s http://localhost:8080/connect/token \
+  -d grant_type=client_credentials -d client_id=finance -d client_secret=local_only \
+  -d scope=ledger:admin | sed -n 's/.*"access_token": *"\([^"]*\)".*/\1/p')
+
+curl -i "http://localhost:8080/v1/settlements?provider=fake" \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H "Content-Type: text/csv" \
+  --data-binary @settlement.csv
+
+curl http://localhost:8080/v1/settlements/<id>/reconciliation -H "Authorization: Bearer $ADMIN_TOKEN"
+```
+
+The errors are only planted when there are at least three approved charges and refunds. Without `discrepancies=true` the file is correct, and `date=2027-01-15` limits it to one day in UTC.
+
+Each line gets one result:
+
+| Result | Meaning |
+|---|---|
+| `matched` | Amount and currency agree. The ledger moves the money from `gateway_receivable` to `cash`, less the gateway's fee |
+| `amount_mismatch` | We have this charge or refund with another amount or currency |
+| `missing_in_ledger` | We have no successful charge or refund with this reference |
+| `already_settled` | An earlier line settled it |
+
+The report also lists `missing_in_settlement`: charges and refunds of the provider that succeeded more than 2 days ago and are in no file. This part is calculated when the report is read, and it lists the 1,000 oldest. `Settlements__ExpectedWithin` changes the period, for example `1.12:00:00` for a day and a half.
+
+- **A file is imported entirely or not at all.** If one line cannot be read, or its net amount is wrong, the answer is `422` with the line numbers and nothing is stored.
+- **Nothing is settled twice.** The same file is rejected with `409`. Imports run one at a time, and a unique constraint in the ledger is the last barrier.
+- **Nothing is corrected automatically.** Only matching lines are posted. A person decides what to do about the rest.
+- **Order does not matter.** A payment that was recovered late can be in a file before its success is recorded here. Every import checks the earlier `missing_in_ledger` lines of the same provider again.
+
+A file can have up to 1 MB. Split a larger one into several files, each with the header.
 
 ## Simulate failures
 

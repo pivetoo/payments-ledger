@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace FakeGateway;
 
 public sealed record ChargeRequest(Guid Reference, long Amount, string Currency, string PaymentToken);
@@ -6,11 +8,12 @@ public sealed record RefundRequest(Guid Reference, string ChargeId, long Amount,
 
 /// <summary>A final charge or refund.</summary>
 public sealed record Operation(
-    string Id, Guid Reference, long Amount, string Currency, string Status, string? FailureCode)
+    string Id, Guid Reference, long Amount, string Currency, string Status, string? FailureCode,
+    [property: JsonIgnore] DateTimeOffset CreatedAt)
 {
     public static Operation Create(string prefix, Guid reference, long amount, string currency, string? failureCode) =>
         new($"{prefix}_{Guid.NewGuid():N}", reference, amount, currency,
-            failureCode is null ? "approved" : "declined", failureCode);
+            failureCode is null ? "approved" : "declined", failureCode, DateTimeOffset.UtcNow);
 }
 
 /// <summary>Keeps one charge or refund per reference, no matter how many times it is submitted.</summary>
@@ -28,6 +31,16 @@ public sealed class OperationStore
         {
             return _created.Where(created => created.Request is TRequest)
                 .CountBy(created => created.Operation.Reference).ToDictionary();
+        }
+    }
+
+    /// <param name="date">A day in UTC, or null for everything so far.</param>
+    public (object Request, Operation Operation)[] GetApproved(DateOnly? date)
+    {
+        lock (_lock)
+        {
+            return [.. _created.Where(created => created.Operation.Status == "approved"
+                && (date is null || DateOnly.FromDateTime(created.Operation.CreatedAt.UtcDateTime) == date))];
         }
     }
 

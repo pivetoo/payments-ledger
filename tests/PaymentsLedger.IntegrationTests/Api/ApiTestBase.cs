@@ -13,6 +13,7 @@ public abstract class ApiTestBase(PostgresFixture postgres) : IAsyncLifetime
 {
     protected const string Secret = "test-secret";
     protected const string AllScopes = "payments:read payments:write";
+    protected const string AdminScope = "ledger:admin";
 
     private string _connectionString = null!;
     private ApiFactory _factory = null!;
@@ -26,7 +27,7 @@ public abstract class ApiTestBase(PostgresFixture postgres) : IAsyncLifetime
         _connectionString = await postgres.CreateDatabaseAsync();
 
         _factory = CreateFactory();
-        await _factory.Services.SeedMerchantsAsync();
+        await _factory.Services.SeedClientsAsync();
     }
 
     protected ApiFactory CreateFactory(params (string Key, string Value)[] extraSettings)
@@ -43,7 +44,10 @@ public abstract class ApiTestBase(PostgresFixture postgres) : IAsyncLifetime
             ["Seed:Merchants:1:Name"] = "Globex",
             ["Seed:Merchants:1:ClientId"] = "globex",
             ["Seed:Merchants:1:ClientSecret"] = Secret,
-            ["Seed:Merchants:1:FeeBps"] = "250"
+            ["Seed:Merchants:1:FeeBps"] = "250",
+            ["Seed:Admins:0:Name"] = "Finance",
+            ["Seed:Admins:0:ClientId"] = "finance",
+            ["Seed:Admins:0:ClientSecret"] = Secret
         };
         foreach (var (key, value) in extraSettings)
         {
@@ -59,9 +63,10 @@ public abstract class ApiTestBase(PostgresFixture postgres) : IAsyncLifetime
 
     protected HttpClient CreateAnonymousClient() => _factory.CreateClient();
 
-    protected async Task<HttpClient> CreateClientAsync(string clientId = "acme", string scope = AllScopes)
+    protected async Task<HttpClient> CreateClientAsync(
+        string clientId = "acme", string scope = AllScopes, ApiFactory? factory = null)
     {
-        var client = _factory.CreateClient();
+        var client = (factory ?? _factory).CreateClient();
         using var response = await RequestTokenAsync(client, clientId, Secret, scope);
         response.EnsureSuccessStatusCode();
 

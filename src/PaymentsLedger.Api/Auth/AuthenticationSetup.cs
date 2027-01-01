@@ -16,7 +16,7 @@ public static class AuthenticationSetup
 {
     private const string TokenPath = "/connect/token";
 
-    public static IServiceCollection AddMerchantAuthentication(
+    public static IServiceCollection AddTokenAuthentication(
         this IServiceCollection services, IConfiguration configuration, IHostEnvironment environment)
     {
         services.AddOpenIddict()
@@ -25,7 +25,7 @@ public static class AuthenticationSetup
             {
                 options.SetTokenEndpointUris(TokenPath)
                     .AllowClientCredentialsFlow()
-                    .RegisterScopes(Scopes.PaymentsRead, Scopes.PaymentsWrite)
+                    .RegisterScopes(Scopes.PaymentsRead, Scopes.PaymentsWrite, Scopes.LedgerAdmin)
                     .SetAccessTokenLifetime(TimeSpan.FromHours(1))
                     .DisableAccessTokenEncryption()
                     .DisableTokenStorage()
@@ -79,7 +79,10 @@ public static class AuthenticationSetup
             // Endpoints are closed unless they explicitly allow anonymous access.
             .SetFallbackPolicy(new AuthorizationPolicyBuilder().RequireAuthenticatedUser().Build())
             .AddMerchantPolicy(Scopes.PaymentsRead)
-            .AddMerchantPolicy(Scopes.PaymentsWrite);
+            .AddMerchantPolicy(Scopes.PaymentsWrite)
+            .AddPolicy(Scopes.LedgerAdmin, policy => policy
+                .RequireAuthenticatedUser()
+                .RequireAssertion(context => context.User.HasScope(Scopes.LedgerAdmin)));
 
         return services;
     }
@@ -106,7 +109,12 @@ public static class AuthenticationSetup
         var identity = new ClaimsIdentity(
             TokenValidationParameters.DefaultAuthenticationType, Claims.Name, Claims.Role);
         identity.SetClaim(Claims.Subject, request.ClientId);
-        identity.SetClaim(MerchantClaims.MerchantId, properties[MerchantClaims.MerchantId].GetString());
+        // Admins have no merchant, so merchant endpoints reject them.
+        if (properties.TryGetValue(MerchantClaims.MerchantId, out var merchantId))
+        {
+            identity.SetClaim(MerchantClaims.MerchantId, merchantId.GetString());
+        }
+
         identity.SetScopes(request.GetScopes());
         identity.SetDestinations(_ => [Destinations.AccessToken]);
 

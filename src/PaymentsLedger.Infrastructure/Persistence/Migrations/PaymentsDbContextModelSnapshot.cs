@@ -452,6 +452,9 @@ namespace PaymentsLedger.Infrastructure.Persistence.Migrations
                     b.HasKey("Id")
                         .HasName("pk_refunds");
 
+                    b.HasIndex("GatewayReference")
+                        .HasDatabaseName("ix_refunds_gateway_reference");
+
                     b.HasIndex("NextCheckAt")
                         .HasDatabaseName("ix_refunds_next_check_at")
                         .HasFilter("status = 'processing'");
@@ -464,6 +467,118 @@ namespace PaymentsLedger.Infrastructure.Persistence.Migrations
                             t.HasCheckConstraint("ck_refunds_amount", "amount > 0");
 
                             t.HasCheckConstraint("ck_refunds_status", "status IN ('pending', 'processing', 'succeeded', 'failed')");
+                        });
+                });
+
+            modelBuilder.Entity("PaymentsLedger.Domain.Settlements.Settlement", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<byte[]>("FileHash")
+                        .IsRequired()
+                        .HasColumnType("bytea")
+                        .HasColumnName("file_hash");
+
+                    b.Property<DateTimeOffset>("ImportedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("imported_at");
+
+                    b.Property<string>("Provider")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("provider");
+
+                    b.HasKey("Id")
+                        .HasName("pk_settlements");
+
+                    b.HasIndex("FileHash")
+                        .IsUnique()
+                        .HasDatabaseName("ix_settlements_file_hash");
+
+                    b.ToTable("settlements", (string)null);
+                });
+
+            modelBuilder.Entity("PaymentsLedger.Domain.Settlements.SettlementLine", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<string>("Currency")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("currency");
+
+                    b.Property<long>("FeeAmount")
+                        .HasColumnType("bigint")
+                        .HasColumnName("fee_amount");
+
+                    b.Property<string>("GatewayReference")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("gateway_reference");
+
+                    b.Property<long>("GrossAmount")
+                        .HasColumnType("bigint")
+                        .HasColumnName("gross_amount");
+
+                    b.Property<int>("LineNumber")
+                        .HasColumnType("integer")
+                        .HasColumnName("line_number");
+
+                    b.Property<long>("NetAmount")
+                        .HasColumnType("bigint")
+                        .HasColumnName("net_amount");
+
+                    b.Property<Guid?>("OperationId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("operation_id");
+
+                    b.Property<string>("Result")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("result");
+
+                    b.Property<DateTimeOffset>("SettledAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("settled_at");
+
+                    b.Property<Guid>("SettlementId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("settlement_id");
+
+                    b.Property<string>("Type")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("type");
+
+                    b.HasKey("Id")
+                        .HasName("pk_settlement_lines");
+
+                    b.HasIndex("Result")
+                        .HasDatabaseName("ix_settlement_lines_result")
+                        .HasFilter("result = 'missing_in_ledger'");
+
+                    b.HasIndex("GatewayReference", "Type")
+                        .HasDatabaseName("ix_settlement_lines_gateway_reference_type");
+
+                    b.HasIndex("SettlementId", "LineNumber")
+                        .IsUnique()
+                        .HasDatabaseName("ix_settlement_lines_settlement_id_line_number");
+
+                    b.ToTable("settlement_lines", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_settlement_lines_amounts", "gross_amount >= 0 AND fee_amount >= 0");
+
+                            t.HasCheckConstraint("ck_settlement_lines_currency", "currency IN ('BRL', 'USD')");
+
+                            t.HasCheckConstraint("ck_settlement_lines_net", "net_amount = CASE type WHEN 'charge' THEN gross_amount - fee_amount ELSE -(gross_amount + fee_amount) END");
+
+                            t.HasCheckConstraint("ck_settlement_lines_result", "result IN ('matched', 'amount_mismatch', 'missing_in_ledger', 'already_settled')");
+
+                            t.HasCheckConstraint("ck_settlement_lines_type", "type IN ('charge', 'refund')");
                         });
                 });
 
@@ -861,6 +976,16 @@ namespace PaymentsLedger.Infrastructure.Persistence.Migrations
                     b.Navigation("Payment");
                 });
 
+            modelBuilder.Entity("PaymentsLedger.Domain.Settlements.SettlementLine", b =>
+                {
+                    b.HasOne("PaymentsLedger.Domain.Settlements.Settlement", null)
+                        .WithMany("Lines")
+                        .HasForeignKey("SettlementId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_settlement_lines_settlements_settlement_id");
+                });
+
             modelBuilder.Entity("PaymentsLedger.Domain.Webhooks.WebhookDelivery", b =>
                 {
                     b.HasOne("PaymentsLedger.Domain.Webhooks.WebhookEndpoint", "Endpoint")
@@ -930,6 +1055,11 @@ namespace PaymentsLedger.Infrastructure.Persistence.Migrations
             modelBuilder.Entity("OpenIddict.EntityFrameworkCore.Models.OpenIddictEntityFrameworkCoreAuthorization", b =>
                 {
                     b.Navigation("Tokens");
+                });
+
+            modelBuilder.Entity("PaymentsLedger.Domain.Settlements.Settlement", b =>
+                {
+                    b.Navigation("Lines");
                 });
 
             modelBuilder.Entity("PaymentsLedger.Infrastructure.Persistence.LedgerJournalRow", b =>
