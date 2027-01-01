@@ -3,6 +3,7 @@ using OpenIddict.EntityFrameworkCore.Models;
 using PaymentsLedger.Domain.Ledger;
 using PaymentsLedger.Domain.Merchants;
 using PaymentsLedger.Domain.Payments;
+using PaymentsLedger.Domain.Settlements;
 using PaymentsLedger.Domain.Webhooks;
 using PaymentsLedger.Infrastructure.Messaging;
 
@@ -25,6 +26,10 @@ public sealed class PaymentsDbContext(DbContextOptions<PaymentsDbContext> option
     public DbSet<WebhookEndpoint> WebhookEndpoints => Set<WebhookEndpoint>();
 
     public DbSet<WebhookDelivery> WebhookDeliveries => Set<WebhookDelivery>();
+
+    public DbSet<Settlement> Settlements => Set<Settlement>();
+
+    public DbSet<SettlementLine> SettlementLines => Set<SettlementLine>();
 
     public DbSet<LedgerAccountRow> LedgerAccounts => Set<LedgerAccountRow>();
 
@@ -52,6 +57,8 @@ public sealed class PaymentsDbContext(DbContextOptions<PaymentsDbContext> option
         configurationBuilder.Properties<Currency>().HaveConversion<EnumTextConverter<Currency>>();
         configurationBuilder.Properties<PaymentStatus>().HaveConversion<EnumTextConverter<PaymentStatus>>();
         configurationBuilder.Properties<DeliveryStatus>().HaveConversion<EnumTextConverter<DeliveryStatus>>();
+        configurationBuilder.Properties<SettlementLineType>().HaveConversion<EnumTextConverter<SettlementLineType>>();
+        configurationBuilder.Properties<SettlementResult>().HaveConversion<EnumTextConverter<SettlementResult>>();
         configurationBuilder.Properties<AccountCode>().HaveConversion<EnumTextConverter<AccountCode>>();
         configurationBuilder.Properties<AccountType>().HaveConversion<EnumTextConverter<AccountType>>();
         configurationBuilder.Properties<EntryDirection>().HaveConversion<EnumTextConverter<EntryDirection>>();

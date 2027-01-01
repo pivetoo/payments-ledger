@@ -40,6 +40,9 @@ public sealed class Program
         app.MapGet("/stats/charges", (OperationStore store) => store.CountByReference<ChargeRequest>());
         app.MapGet("/stats/refunds", (OperationStore store) => store.CountByReference<RefundRequest>());
 
+        app.MapGet("/settlements", (OperationStore store, DateOnly? date, bool discrepancies = false) =>
+            Results.Text(SettlementFile.Write(store.GetApproved(date), discrepancies), "text/csv"));
+
         app.Run();
 
         async Task<IResult> SubmitAsync(

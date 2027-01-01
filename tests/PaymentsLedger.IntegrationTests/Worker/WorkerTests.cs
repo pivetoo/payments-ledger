@@ -28,7 +28,7 @@ public sealed class WorkerTests(PostgresFixture postgres, RabbitMqFixture rabbit
             ["Seed:Merchants:0:ClientSecret"] = "test-secret",
             ["Seed:Merchants:0:FeeBps"] = "400"
         });
-        await api.Services.SeedMerchantsAsync();
+        await api.Services.SeedClientsAsync();
         using var client = await CreateApiClientAsync(api);
         await StartWorkerAsync();
 

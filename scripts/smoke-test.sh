@@ -1,6 +1,6 @@
 #!/bin/sh
 # Checks the running Compose services from the outside: payments are charged and refunded once, merchants are told
-# about the results, and nothing is lost,
+# about the results, the gateway's settlement file agrees with the ledger, and nothing is lost,
 # even when the gateway does not answer, the worker is killed or RabbitMQ is stopped.
 # Start the services with FIRST_CHECK_DELAY=00:00:15 to avoid waiting a minute for the first recovery check.
 set -eu
@@ -13,11 +13,17 @@ fail() {
 api=http://127.0.0.1:8080
 run=$(date +%s)
 
-token=$(curl -sS --fail "$api/connect/token" \
-  -d grant_type=client_credentials -d client_id=acme -d "client_secret=${ACME_CLIENT_SECRET:-local_only}" \
-  -d "scope=payments:read payments:write" | sed -n 's/.*"access_token": *"\([^"]*\)".*/\1/p')
+# Takes a client id, its secret and the scopes.
+get_token() {
+  curl -sS --fail "$api/connect/token" \
+    -d grant_type=client_credentials -d "client_id=$1" -d "client_secret=$2" -d "scope=$3" |
+    sed -n 's/.*"access_token": *"\([^"]*\)".*/\1/p'
+}
 
-[ -n "$token" ] || fail "no access token"
+token=$(get_token acme "${ACME_CLIENT_SECRET:-local_only}" "payments:read payments:write")
+admin_token=$(get_token finance "${FINANCE_CLIENT_SECRET:-local_only}" "ledger:admin")
+
+[ -n "$token" ] && [ -n "$admin_token" ] || fail "no access token"
 
 # Takes a unique key and a payment token. Prints the payment id, or nothing if the request failed.
 create_payment() {
@@ -131,3 +137,18 @@ expect_charged_once "$waiting" "a payment created while RabbitMQ was stopped is 
 
 # Four payments and two refunds.
 expect_webhooks 6
+
+settlement_file=$(docker compose exec -T fake-gateway wget -qO- http://127.0.0.1:8080/settlements)
+
+# Prints the HTTP status.
+import_settlement() {
+  curl -sS -o /dev/null -w '%{http_code}' "$api/v1/settlements?provider=fake" \
+    -H "Authorization: Bearer $admin_token" -H "Content-Type: text/csv" --data-binary "$settlement_file"
+}
+
+[ "$(import_settlement)" = 201 ] || fail "the settlement file should have been imported"
+for id in "$charged" "$unanswered" "$killed" "$waiting"; do
+  [ "$(journals_of "$id")" = 2 ] || fail "payment $id should have been settled once"
+done
+[ "$(import_settlement)" = 409 ] || fail "the same settlement file should have been rejected"
+echo "ok: every payment is settled once"

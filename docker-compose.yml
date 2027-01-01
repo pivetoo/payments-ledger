@@ -65,6 +65,9 @@ services:
       Seed__Merchants__1__ClientId: globex
       Seed__Merchants__1__ClientSecret: ${GLOBEX_CLIENT_SECRET:-local_only}
       Seed__Merchants__1__FeeBps: 250
+      Seed__Admins__0__Name: Finance
+      Seed__Admins__0__ClientId: finance
+      Seed__Admins__0__ClientSecret: ${FINANCE_CLIENT_SECRET:-local_only}
     depends_on:
       postgres:
         condition: service_healthy

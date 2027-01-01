@@ -276,6 +276,12 @@ public abstract class WorkerTestBase(PostgresFixture postgres, RabbitMqFixture r
         return await client.GetFromJsonAsync<Dictionary<Guid, int>>("/stats/charges", CancellationToken);
     }
 
+    protected async Task<string> GetSettlementFileAsync(string query = "")
+    {
+        using var client = _gateway.CreateClient();
+        return await client.GetStringAsync($"/settlements{query}", CancellationToken);
+    }
+
     protected Task<IConnection> ConnectAsync() =>
         new ConnectionFactory { Uri = new Uri(RabbitMqUri) }.CreateConnectionAsync(CancellationToken);
 
