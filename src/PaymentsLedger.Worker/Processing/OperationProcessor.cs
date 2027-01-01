@@ -10,7 +10,7 @@ namespace PaymentsLedger.Worker.Processing;
 /// <param name="consumer">Identifies this consumer in the inbox.</param>
 public abstract class OperationProcessor<TOperation>(
     string consumer, PaymentsDbContext context, OperationResults<TOperation> results, IPaymentGateway gateway,
-    TimeProvider timeProvider, WorkerOptions options)
+    TimeProvider timeProvider, WorkerOptions options) : IOperationProcessor
     where TOperation : GatewayOperation
 {
     public async Task ProcessAsync(Guid messageId, Guid operationId, CancellationToken cancellationToken)

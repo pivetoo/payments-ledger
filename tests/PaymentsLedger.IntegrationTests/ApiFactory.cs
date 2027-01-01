@@ -10,6 +10,9 @@ public sealed class ApiFactory(
 {
     public const string GatewayWebhookSecret = "test-webhook-secret";
 
+    /// <summary>32 bytes in base64.</summary>
+    public static readonly string WebhookEncryptionKey = Convert.ToBase64String(new byte[32].Select((_, i) => (byte)i).ToArray());
+
     // Creating an RSA key takes seconds, so all tests share one. Set it to empty to test without a key.
     private static readonly Lazy<string> SigningKey = new(() =>
     {
@@ -21,6 +24,7 @@ public sealed class ApiFactory(
     {
         builder.UseSetting("Auth:SigningKeyPem", SigningKey.Value);
         builder.UseSetting("Gateway:WebhookSecret", GatewayWebhookSecret);
+        builder.UseSetting("Webhooks:EncryptionKey", WebhookEncryptionKey);
         builder.UseSetting("ConnectionStrings:Postgres", postgres);
         builder.UseSetting("ConnectionStrings:RabbitMq", rabbitMq);
 

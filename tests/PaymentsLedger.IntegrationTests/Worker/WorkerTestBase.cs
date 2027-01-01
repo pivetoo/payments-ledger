@@ -40,7 +40,7 @@ public abstract class WorkerTestBase(PostgresFixture postgres, RabbitMqFixture r
     /// <summary>Every HTTP request the worker sent to the gateway, such as "POST /charges".</summary>
     protected GatewayTraffic Gateway { get; private set; } = null!;
 
-    public async ValueTask InitializeAsync()
+    public virtual async ValueTask InitializeAsync()
     {
         ConnectionString = await postgres.CreateDatabaseAsync();
         RabbitMqUri = await rabbitMq.CreateVirtualHostAsync();
@@ -57,7 +57,7 @@ public abstract class WorkerTestBase(PostgresFixture postgres, RabbitMqFixture r
         await context.SaveChangesAsync(CancellationToken);
     }
 
-    public async ValueTask DisposeAsync()
+    public virtual async ValueTask DisposeAsync()
     {
         foreach (var worker in _workers)
         {
@@ -83,20 +83,24 @@ public abstract class WorkerTestBase(PostgresFixture postgres, RabbitMqFixture r
 
     /// <summary>Builds the worker with its real services. Only the network path to the gateway is replaced.</summary>
     protected IHost BuildWorker(
-        IReadOnlyDictionary<string, string?>? settings = null, Action<IServiceCollection>? configure = null)
+        IReadOnlyDictionary<string, string?>? settings = null, Action<IServiceCollection>? configure = null,
+        string environment = "Development")
     {
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = environment });
         builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["ConnectionStrings:Postgres"] = ConnectionString,
             ["ConnectionStrings:RabbitMq"] = RabbitMqUri,
             ["Gateway:BaseUrl"] = "http://gateway",
+            ["Webhooks:EncryptionKey"] = ApiFactory.WebhookEncryptionKey,
+            ["Worker:WebhookPollInterval"] = "00:00:00.050",
             ["Worker:OutboxPollInterval"] = "00:00:00.050",
             ["Worker:ReconnectDelay"] = "00:00:00.200",
             ["Worker:FirstRetryDelay"] = "00:00:00.100"
         });
         builder.Configuration.AddInMemoryCollection(settings ?? new Dictionary<string, string?>());
-        builder.Services.AddWorker(builder.Configuration);
+        builder.Services.AddWorker(builder.Configuration, builder.Environment);
         builder.Services.ConfigureHttpClientDefaults(client => client.ConfigurePrimaryHttpMessageHandler(() => Gateway));
 
         configure?.Invoke(builder.Services);
@@ -117,7 +121,7 @@ public abstract class WorkerTestBase(PostgresFixture postgres, RabbitMqFixture r
     protected async Task<(Guid PaymentId, Guid MessageId)> CreatePaymentAsync(string token = "tok_success")
     {
         await using var context = CreateContext();
-        var merchant = await context.Merchants.SingleAsync(CancellationToken);
+        var merchant = await context.Merchants.SingleAsync(row => row.Id == MerchantId, CancellationToken);
         var payment = Payment.Create(
             merchant, 10_000, Currency.BRL, "order-1", token, "fake", DateTimeOffset.UtcNow);
         var message = OutboxMessage.For(PaymentEvent.Created(payment), DateTimeOffset.UtcNow);

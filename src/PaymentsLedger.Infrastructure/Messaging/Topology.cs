@@ -11,11 +11,10 @@ public static class Topology
     public const string RefundQueue = "payments.refund";
     public const string RefundDeadLetterQueue = "payments.refund.dead";
 
-    private const string DeadLetterExchange = "payments.dead";
+    public const string WebhookQueue = "payments.webhook";
+    public const string WebhookDeadLetterQueue = "payments.webhook.dead";
 
-    /// <summary>Events that must reach a queue. The others have no consumer yet and may be discarded.</summary>
-    public static bool RequiresQueue(string eventType) =>
-        eventType is PaymentEvent.CreatedType or PaymentEvent.RefundCreatedType;
+    private const string DeadLetterExchange = "payments.dead";
 
     /// <summary>Safe to run many times. Publisher and consumer both call it, so either can start first.</summary>
     public static async Task DeclareAsync(IChannel channel, CancellationToken cancellationToken)
@@ -38,20 +37,38 @@ public static class Topology
         await channel.QueueBindAsync(
             ChargeQueue, Exchange, PaymentEvent.CreatedType, cancellationToken: cancellationToken);
 
-        // A queue of their own, so that refunds and charges cannot hold each other up. The default exchange
-        // delivers the messages set aside directly to the queue with that name.
-        await DeclareQueueAsync(channel, RefundDeadLetterQueue, [], cancellationToken);
+        // Queues of their own, so that charges, refunds and webhooks cannot hold each other up.
+        await DeclareWithDeadLetterAsync(
+            channel, RefundQueue, RefundDeadLetterQueue, [PaymentEvent.RefundCreatedType], cancellationToken);
+        await DeclareWithDeadLetterAsync(
+            channel, WebhookQueue, WebhookDeadLetterQueue,
+            [
+                PaymentEvent.SucceededType, PaymentEvent.FailedType,
+                PaymentEvent.RefundSucceededType, PaymentEvent.RefundFailedType
+            ],
+            cancellationToken);
+    }
+
+    private static async Task DeclareWithDeadLetterAsync(
+        IChannel channel, string queue, string deadLetterQueue, string[] eventTypes,
+        CancellationToken cancellationToken)
+    {
+        await DeclareQueueAsync(channel, deadLetterQueue, [], cancellationToken);
         await DeclareQueueAsync(
-            channel, RefundQueue,
+            channel, queue,
             new()
             {
+                // The default exchange delivers directly to the queue with that name.
                 ["x-dead-letter-exchange"] = "",
-                ["x-dead-letter-routing-key"] = RefundDeadLetterQueue,
+                ["x-dead-letter-routing-key"] = deadLetterQueue,
                 ["x-delivery-limit"] = -1
             },
             cancellationToken);
-        await channel.QueueBindAsync(
-            RefundQueue, Exchange, PaymentEvent.RefundCreatedType, cancellationToken: cancellationToken);
+
+        foreach (var eventType in eventTypes)
+        {
+            await channel.QueueBindAsync(queue, Exchange, eventType, cancellationToken: cancellationToken);
+        }
     }
 
     private static Task DeclareQueueAsync(

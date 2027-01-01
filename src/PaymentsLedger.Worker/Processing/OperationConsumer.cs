@@ -1,7 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
 using Npgsql;
-using PaymentsLedger.Domain.Payments;
 using PaymentsLedger.Infrastructure.Messaging;
 using PaymentsLedger.Infrastructure.Payments;
 using PaymentsLedger.Worker.Messaging;
@@ -11,13 +10,18 @@ using RabbitMQ.Client.Exceptions;
 
 namespace PaymentsLedger.Worker.Processing;
 
+/// <summary>Handles an event about a payment or refund. The same message may arrive more than once.</summary>
+public interface IOperationProcessor
+{
+    Task ProcessAsync(Guid messageId, Guid operationId, CancellationToken cancellationToken);
+}
+
 /// <summary>Reads the messages of one queue and gives each one to a processor.</summary>
-public abstract class OperationConsumer<TOperation, TProcessor>(
+public abstract class OperationConsumer<TProcessor>(
     string queue, IConnectionFactory connectionFactory, IServiceScopeFactory scopeFactory,
     WorkerOptions options, ILogger logger)
     : RabbitMqService(connectionFactory, options, logger)
-    where TOperation : GatewayOperation
-    where TProcessor : OperationProcessor<TOperation>
+    where TProcessor : IOperationProcessor
 {
     /// <returns>The payment or refund the message is about, or null if it does not say.</returns>
     protected abstract Guid? GetOperationId(PaymentEvent message);
