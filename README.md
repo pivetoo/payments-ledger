@@ -201,12 +201,13 @@ INSERT INTO received_events (id) VALUES (@id) ON CONFLICT DO NOTHING;
 - `GET /v1/webhook-deliveries` lists the deliveries, filtered by `status`. An empty `last_response_code` means that there was no answer.
 - `POST /v1/webhook-deliveries/{id}/retry` makes one more attempt. It answers `409` while the delivery is still `pending`.
 - If the worker stops while sending, the delivery is sent again a minute later.
+- Each worker sends at most 10 deliveries of a merchant at the same time, so a merchant that answers slowly does not hold up the others.
 
 ### Where webhooks can go
 
 A merchant chooses the address, so it must not become a way into the internal network. Outside development only `https` is accepted. The worker checks the IP address at the moment it connects, after resolving the name, and refuses private, local and reserved ones. Checking only at registration would not be enough, because the name can point somewhere else later.
 
-**Known limitation:** an endpoint cannot be listed, changed or removed through the API.
+**Known limitation:** an endpoint cannot be listed, changed or removed through the API. If a secret is lost or leaks, registering the address again gives a new one, but the old endpoint keeps sending its own copy of every event.
 
 ## Simulate failures
 
