@@ -13,16 +13,18 @@ public sealed class WebhookDispatcher(
     ILogger<WebhookDispatcher> logger)
     : BackgroundService
 {
-    private const int MaxInFlight = 50;
-    private const int MaxInFlightPerEndpoint = 5;
+    private const int MaxInFlight = 200;
+
+    // A merchant gets more while it has at most this many in flight, so it never has more than twice as many.
+    private const int MaxClaimedPerMerchant = 5;
 
     /// <summary>Added to the timeout, so that a claim does not end while its worker is still sending.</summary>
     private static readonly TimeSpan ClaimMargin = TimeSpan.FromSeconds(50);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        // By endpoint. One that is still busy gets nothing more, so a slow merchant only delays itself.
-        var sending = new Dictionary<Guid, (int Count, Task Task)>();
+        // By endpoint. One that is still busy gets nothing more, so that the merchant's other endpoints can go on.
+        var sending = new Dictionary<Guid, (Guid MerchantId, int Count, Task Task)>();
 
         while (!stoppingToken.IsCancellationRequested)
         {
@@ -31,12 +33,17 @@ public sealed class WebhookDispatcher(
                 sending.Remove(endpointId);
             }
 
+            // A merchant with many slow endpoints must not use up the capacity of everyone else.
+            var busyMerchants = sending.Values.GroupBy(entry => entry.MerchantId)
+                .Where(group => group.Sum(entry => entry.Count) > MaxClaimedPerMerchant)
+                .Select(group => group.Key).ToArray();
+
             var claimed = await TryClaimAsync(
-                [.. sending.Keys], MaxInFlight - sending.Values.Sum(entry => entry.Count), stoppingToken);
+                busyMerchants, [.. sending.Keys], MaxInFlight - sending.Values.Sum(entry => entry.Count), stoppingToken);
 
             foreach (var group in claimed.GroupBy(delivery => delivery.EndpointId))
             {
-                sending[group.Key] = (group.Count(), DeliverAllAsync(group, stoppingToken));
+                sending[group.Key] = (group.First().Endpoint.MerchantId, group.Count(), DeliverAllAsync(group, stoppingToken));
             }
 
             if (claimed.Count == 0)
@@ -51,14 +58,14 @@ public sealed class WebhookDispatcher(
 
     /// <summary>Claims once, then sends what it claimed and waits for the results.</summary>
     public async Task RunOnceAsync(CancellationToken cancellationToken) =>
-        await DeliverAllAsync(await ClaimAsync([], MaxInFlight, cancellationToken), cancellationToken);
+        await DeliverAllAsync(await ClaimAsync([], [], MaxInFlight, cancellationToken), cancellationToken);
 
     private async Task<List<WebhookDelivery>> TryClaimAsync(
-        Guid[] busyEndpoints, int limit, CancellationToken cancellationToken)
+        Guid[] busyMerchants, Guid[] busyEndpoints, int limit, CancellationToken cancellationToken)
     {
         try
         {
-            return limit > 0 ? await ClaimAsync(busyEndpoints, limit, cancellationToken) : [];
+            return limit > 0 ? await ClaimAsync(busyMerchants, busyEndpoints, limit, cancellationToken) : [];
         }
         catch (Exception) when (cancellationToken.IsCancellationRequested)
         {
@@ -73,7 +80,7 @@ public sealed class WebhookDispatcher(
 
     // The claim is committed before anything is sent. If this worker stops, the claim ends and another one sends.
     private async Task<List<WebhookDelivery>> ClaimAsync(
-        Guid[] busyEndpoints, int limit, CancellationToken cancellationToken)
+        Guid[] busyMerchants, Guid[] busyEndpoints, int limit, CancellationToken cancellationToken)
     {
         await using var scope = scopeFactory.CreateAsyncScope();
         var context = scope.ServiceProvider.GetRequiredService<PaymentsDbContext>();
@@ -82,14 +89,17 @@ public sealed class WebhookDispatcher(
 
         var deliveries = await context.WebhookDeliveries.FromSql(
             $"""
-            SELECT due.* FROM webhook_endpoints
+            SELECT due.* FROM merchants
             CROSS JOIN LATERAL (
-                SELECT *, xmin FROM webhook_deliveries
-                WHERE endpoint_id = webhook_endpoints.id AND status = 'pending' AND next_attempt_at <= {now}
-                ORDER BY next_attempt_at
-                LIMIT {MaxInFlightPerEndpoint}
-                FOR UPDATE SKIP LOCKED) AS due
-            WHERE webhook_endpoints.active AND webhook_endpoints.id <> ALL({busyEndpoints})
+                SELECT delivery.*, delivery.xmin
+                FROM webhook_deliveries AS delivery
+                JOIN webhook_endpoints AS endpoint ON endpoint.id = delivery.endpoint_id
+                WHERE endpoint.merchant_id = merchants.id AND endpoint.active AND endpoint.id <> ALL({busyEndpoints})
+                    AND delivery.status = 'pending' AND delivery.next_attempt_at <= {now}
+                ORDER BY delivery.next_attempt_at
+                LIMIT {MaxClaimedPerMerchant}
+                FOR UPDATE OF delivery SKIP LOCKED) AS due
+            WHERE merchants.id <> ALL({busyMerchants})
             ORDER BY due.next_attempt_at
             LIMIT {limit}
             """).ToListAsync(cancellationToken);

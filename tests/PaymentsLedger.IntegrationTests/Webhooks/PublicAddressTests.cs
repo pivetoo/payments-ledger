@@ -23,6 +23,7 @@ public class PublicAddressTests
     [InlineData("169.254.169.254")]
     [InlineData("172.16.0.1")]
     [InlineData("172.31.255.255")]
+    [InlineData("168.63.129.16")]
     [InlineData("192.0.0.1")]
     [InlineData("192.168.1.1")]
     [InlineData("198.18.0.1")]

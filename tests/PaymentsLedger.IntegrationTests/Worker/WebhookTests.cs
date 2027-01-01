@@ -1,11 +1,17 @@
+using System.Collections.Concurrent;
+using System.Net;
+using System.Net.Sockets;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using PaymentsLedger.Domain.Merchants;
 using PaymentsLedger.Domain.Payments;
 using PaymentsLedger.Domain.Webhooks;
 using PaymentsLedger.Infrastructure.Messaging;
+using PaymentsLedger.Infrastructure.Persistence;
 using PaymentsLedger.Infrastructure.Webhooks;
 using PaymentsLedger.Worker.Webhooks;
 
@@ -273,20 +279,23 @@ public sealed class WebhookTests(PostgresFixture postgres, RabbitMqFixture rabbi
             await AddDeliveryAsync(endpointId);
         }
 
-        await Task.WhenAll(Enumerable.Range(0, 5).Select(_ => DispatchAsync(BuildWorker())));
+        await Task.WhenAll(Enumerable.Range(0, 5).Select(async _ =>
+        {
+            var worker = BuildWorker();
+            for (var i = 0; i < 4; i++)
+            {
+                await DispatchAsync(worker);
+            }
+        }));
 
         Assert.Equal(20, _receiver.Received.Count);
         Assert.All(await GetDeliveriesAsync(), row => Assert.Equal((DeliveryStatus.Delivered, 1), (row.Status, row.Attempts)));
     }
 
     [Fact]
-    public async Task A_slow_merchant_does_not_hold_up_the_others()
+    public async Task A_slow_endpoint_does_not_hold_up_the_others_of_the_same_merchant()
     {
-        var slow = await AddEndpointAsync("/slow");
-        for (var i = 0; i < 60; i++)
-        {
-            await AddDeliveryAsync(slow);
-        }
+        await AddSlowDeliveriesAsync(endpoints: 1, deliveriesEach: 60);
 
         _receiver.Respond = context => context.Request.Path == "/slow"
             ? Task.Delay(Timeout.Infinite, context.RequestAborted)
@@ -301,6 +310,72 @@ public sealed class WebhookTests(PostgresFixture postgres, RabbitMqFixture rabbi
     }
 
     [Fact]
+    public async Task A_merchant_with_many_slow_endpoints_does_not_hold_up_other_merchants()
+    {
+        await AddSlowDeliveriesAsync(endpoints: 60, deliveriesEach: 5);
+        _receiver.Respond = context => context.Request.Path == "/slow"
+            ? Task.Delay(Timeout.Infinite, context.RequestAborted)
+            : Task.CompletedTask;
+        await StartWorkerAsync();
+        await WaitForReceivedAsync(5);
+
+        await AddDeliveryAsync(await AddEndpointAsync("/fast", merchantId: await AddMerchantAsync()));
+
+        await WaitUntilAsync(() => Task.FromResult(_receiver.Received.Any(row => row.Path == "/fast")), "fast delivery");
+        Assert.InRange(_receiver.Received.Count(row => row.Path == "/slow"), 5, 10);
+    }
+
+    [Fact]
+    public async Task A_delivery_is_sent_again_if_the_worker_dies_before_saving_the_answer()
+    {
+        await AddDeliveryAsync();
+        var crash = new FailWhenSavingAnswers();
+
+        await DispatchAsync(BuildWorker(configure: services => services.ConfigureDbContext<PaymentsDbContext>(
+            options => options.AddInterceptors(crash))));
+        Assert.Equal(0, Assert.Single(await GetDeliveriesAsync()).Attempts);
+        await MakeDueAsync();
+        await DispatchAsync(BuildWorker());
+
+        Assert.Equal(2, _receiver.Received.Count);
+        Assert.Equal(DeliveryStatus.Delivered, Assert.Single(await GetDeliveriesAsync()).Status);
+    }
+
+    [Fact]
+    public async Task Retries_are_spread_out()
+    {
+        var endpointId = await AddEndpointAsync();
+        for (var i = 0; i < 5; i++)
+        {
+            await AddDeliveryAsync(endpointId);
+        }
+
+        RespondWith(500);
+        await DispatchAsync(BuildWorker());
+
+        // Without jitter they would all be within the time it takes to send five requests.
+        var next = (await GetDeliveriesAsync()).Select(row => row.NextAttemptAt!.Value).ToArray();
+        Assert.True(next.Max() - next.Min() > TimeSpan.FromMilliseconds(500));
+    }
+
+    [Fact]
+    public async Task Logs_contain_neither_the_url_nor_the_secret()
+    {
+        await AddDeliveryAsync(await AddEndpointAsync("/token-in-path"));
+        await AddDeliveryAsync(await AddEndpointAsync(url: "http://127.0.0.1:1/token-in-path"));
+        var logs = new LogRecorder();
+
+        await DispatchAsync(BuildWorker(configure: services => services.AddLogging(
+            logging => logging.SetMinimumLevel(LogLevel.Trace).AddProvider(logs)
+                // Parameter values are not logged, but the statements are noise here.
+                .AddFilter("Microsoft.EntityFrameworkCore", LogLevel.Warning))));
+
+        Assert.Single(_receiver.Received);
+        Assert.Contains(logs.Lines, line => line.Contains("got no answer"));
+        Assert.DoesNotContain(logs.Lines, line => line.Contains("token-in-path") || line.Contains(Secret));
+    }
+
+    [Fact]
     public async Task Inactive_endpoints_receive_nothing()
     {
         await AddDeliveryAsync(await AddEndpointAsync(active: false));
@@ -311,22 +386,20 @@ public sealed class WebhookTests(PostgresFixture postgres, RabbitMqFixture rabbi
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task Outside_development_neither_http_nor_internal_addresses_are_contacted(bool https)
+    [InlineData("http")]
+    [InlineData("https")]
+    public async Task Outside_development_neither_http_nor_internal_addresses_are_contacted(string scheme)
     {
-        var url = $"{_receiver.BaseUrl}/hooks";
-        await AddDeliveryAsync(await AddEndpointAsync(url: https ? url.Replace("http:", "https:") : url));
-        var connections = 0;
-        _receiver.Respond = _ =>
-        {
-            connections++;
-            return Task.CompletedTask;
-        };
+        // Sees a connection even if the TLS handshake fails.
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        await AddDeliveryAsync(await AddEndpointAsync(url: $"{scheme}://127.0.0.1:{port}/"));
 
-        await DispatchAsync(BuildWorker(environment: "Production"));
+        await DispatchAsync(BuildWorker(
+            new Dictionary<string, string?> { ["Worker:WebhookTimeout"] = "00:00:02" }, environment: "Production"));
 
-        Assert.Equal(0, connections);
+        Assert.False(listener.Pending());
         var delivery = Assert.Single(await GetDeliveriesAsync());
         Assert.Equal((DeliveryStatus.Pending, 1, null), (delivery.Status, delivery.Attempts, delivery.LastResponseCode));
     }
@@ -352,6 +425,18 @@ public sealed class WebhookTests(PostgresFixture postgres, RabbitMqFixture rabbi
             () => BuildWorker(new Dictionary<string, string?> { ["Webhooks:EncryptionKey"] = "" }));
 
         Assert.Contains("Webhooks:EncryptionKey", exception.Message);
+    }
+
+    private async Task AddSlowDeliveriesAsync(int endpoints, int deliveriesEach)
+    {
+        for (var i = 0; i < endpoints; i++)
+        {
+            var endpointId = await AddEndpointAsync("/slow");
+            for (var j = 0; j < deliveriesEach; j++)
+            {
+                await AddDeliveryAsync(endpointId);
+            }
+        }
     }
 
     private void RespondWith(int code) => _receiver.Respond = context =>
@@ -460,5 +545,41 @@ public sealed class WebhookTests(PostgresFixture postgres, RabbitMqFixture rabbi
     {
         await using var context = CreateContext();
         return await context.WebhookDeliveries.AsNoTracking().OrderBy(row => row.CreatedAt).ToArrayAsync(CancellationToken);
+    }
+
+    /// <summary>Lets the claim be saved and fails the next save, which has the merchant's answer.</summary>
+    private sealed class FailWhenSavingAnswers : SaveChangesInterceptor
+    {
+        private int _saves;
+
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default) =>
+            Interlocked.Increment(ref _saves) == 1
+                ? ValueTask.FromResult(result)
+                : throw new InvalidOperationException("Simulated crash.");
+    }
+
+    private sealed class LogRecorder : ILoggerProvider, ILogger
+    {
+        public ConcurrentQueue<string> Lines { get; } = new();
+
+        public ILogger CreateLogger(string categoryName) => this;
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull
+        {
+            Lines.Enqueue(state.ToString()!);
+            return null;
+        }
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter) =>
+            Lines.Enqueue($"{formatter(state, exception)} {exception}");
+
+        public void Dispose()
+        {
+        }
     }
 }
