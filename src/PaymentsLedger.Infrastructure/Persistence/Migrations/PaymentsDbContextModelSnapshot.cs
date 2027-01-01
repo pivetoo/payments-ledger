@@ -557,12 +557,16 @@ namespace PaymentsLedger.Infrastructure.Persistence.Migrations
                     b.HasKey("Id")
                         .HasName("pk_settlement_lines");
 
+                    b.HasIndex("GatewayReference")
+                        .HasDatabaseName("ix_settlement_lines_gateway_reference")
+                        .HasFilter("operation_id IS NULL");
+
+                    b.HasIndex("OperationId")
+                        .HasDatabaseName("ix_settlement_lines_operation_id");
+
                     b.HasIndex("Result")
                         .HasDatabaseName("ix_settlement_lines_result")
                         .HasFilter("result = 'missing_in_ledger'");
-
-                    b.HasIndex("GatewayReference", "Type")
-                        .HasDatabaseName("ix_settlement_lines_gateway_reference_type");
 
                     b.HasIndex("SettlementId", "LineNumber")
                         .IsUnique()

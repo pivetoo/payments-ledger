@@ -35,6 +35,10 @@ public sealed class SettlementFile
     private const int MaxReferenceLength = 255;
     private const string AmountMessage = "must be an integer in minor units, from 0 to 99999999999";
 
+    // The ledger keeps these dates forever, so a wrong one could not be corrected.
+    private static readonly DateTimeOffset Earliest = new(2000, 1, 1, 0, 0, 0, TimeSpan.Zero);
+    private static readonly TimeSpan ClockDifference = TimeSpan.FromDays(1);
+
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
     private SettlementFile(IReadOnlyList<SettlementEntry> entries, IReadOnlyList<SettlementFileError> errors)
@@ -48,7 +52,7 @@ public sealed class SettlementFile
 
     public IReadOnlyList<SettlementFileError> Errors { get; }
 
-    public static SettlementFile Parse(ReadOnlySpan<byte> content)
+    public static SettlementFile Parse(ReadOnlySpan<byte> content, DateTimeOffset now)
     {
         string text;
         try
@@ -77,7 +81,7 @@ public sealed class SettlementFile
 
         for (var i = 1; i < lines.Length && errors.Count < MaxErrors; i++)
         {
-            if (TryParseLine(i + 1, lines[i], out var entry, out var message))
+            if (TryParseLine(i + 1, lines[i], now, out var entry, out var message))
             {
                 entries.Add(entry);
             }
@@ -94,7 +98,7 @@ public sealed class SettlementFile
         new([], [new SettlementFileError(lineNumber, message)]);
 
     private static bool TryParseLine(
-        int number, string line, [NotNullWhen(true)] out SettlementEntry? entry, [NotNullWhen(false)] out string? message)
+        int number, string line, DateTimeOffset now, [NotNullWhen(true)] out SettlementEntry? entry, [NotNullWhen(false)] out string? message)
     {
         entry = null;
 
@@ -142,13 +146,16 @@ public sealed class SettlementFile
         {
             message = "settled_at must be a date and time with an offset, such as 2027-01-15T12:00:00Z.";
         }
+        else if (settledAt < Earliest || settledAt > now + ClockDifference)
+        {
+            message = "settled_at is too far in the past or in the future.";
+        }
         else
         {
             entry = new SettlementEntry(
                 number, reference, type.Value, gross, fee, currency.Value, settledAt.ToUniversalTime());
 
-            if (!long.TryParse(netText, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var net)
-                || net != entry.NetAmount)
+            if (netText != entry.NetAmount.ToString(CultureInfo.InvariantCulture))
             {
                 message = $"net_amount must be {entry.NetAmount}.";
             }
@@ -157,9 +164,11 @@ public sealed class SettlementFile
         return message is null;
     }
 
+    // Converting back also rejects other ways to write the same number, such as leading zeros.
     private static bool TryParseAmount(string text, out long amount) =>
         long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out amount)
-        && amount <= Payment.MaxAmount;
+        && amount <= Payment.MaxAmount
+        && text == amount.ToString(CultureInfo.InvariantCulture);
 
     private static bool HasOffset(string text) => text.Length > "yyyy-MM-ddTHH:mm:ss".Length;
 }

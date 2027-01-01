@@ -83,6 +83,8 @@ services:
       # Allows plain HTTP and a temporary token signing key.
       ASPNETCORE_ENVIRONMENT: Development
       Auth__Issuer: http://localhost:8080/
+      # How long a charge or refund may take to appear in a settlement file.
+      Settlements__ExpectedWithin: ${SETTLEMENT_EXPECTED_WITHIN:-2.00:00:00}
       Gateway__WebhookSecret: ${GATEWAY_WEBHOOK_SECRET:-local_only}
     ports:
       - "127.0.0.1:8080:8080"

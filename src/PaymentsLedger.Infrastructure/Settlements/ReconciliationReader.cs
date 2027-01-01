@@ -7,7 +7,8 @@ using PaymentsLedger.Infrastructure.Persistence;
 namespace PaymentsLedger.Infrastructure.Settlements;
 
 /// <param name="ExpectedWithin">How long after its success an operation should be in a settlement file.</param>
-public sealed record SettlementOptions(TimeSpan ExpectedWithin);
+/// <param name="ImportWait">How long an import waits for another one to finish.</param>
+public sealed record SettlementOptions(TimeSpan ExpectedWithin, TimeSpan ImportWait);
 
 /// <summary>A successful payment or refund that is in no settlement file.</summary>
 public sealed record UnsettledOperation
@@ -105,7 +106,8 @@ public sealed class ReconciliationReader(
             join journal in context.LedgerJournals on payment.Id equals journal.SourceId
             where journal.EventType == JournalEventType.PaymentSucceeded && journal.OccurredAt < cutoff
                 && !LinesOf(provider, SettlementLineType.Charge)
-                    .Any(line => line.GatewayReference == payment.GatewayReference)
+                    .Any(line => line.OperationId == payment.Id
+                        || (line.OperationId == null && line.GatewayReference == payment.GatewayReference))
             select new UnsettledOperation
             {
                 Type = SettlementLineType.Charge,
@@ -128,7 +130,8 @@ public sealed class ReconciliationReader(
             join journal in context.LedgerJournals on refund.Id equals journal.SourceId
             where journal.EventType == JournalEventType.RefundSucceeded && journal.OccurredAt < cutoff
                 && !LinesOf(provider, SettlementLineType.Refund)
-                    .Any(line => line.GatewayReference == refund.GatewayReference)
+                    .Any(line => line.OperationId == refund.Id
+                        || (line.OperationId == null && line.GatewayReference == refund.GatewayReference))
             select new UnsettledOperation
             {
                 Type = SettlementLineType.Refund,
@@ -141,6 +144,7 @@ public sealed class ReconciliationReader(
             };
     }
 
+    // A line without an operation was imported before the success was recorded, and the next import resolves it.
     private IQueryable<SettlementLine> LinesOf(string provider, SettlementLineType type) =>
         from line in context.SettlementLines
         join settlement in context.Settlements on line.SettlementId equals settlement.Id

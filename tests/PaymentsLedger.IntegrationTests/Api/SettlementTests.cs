@@ -82,14 +82,67 @@ public sealed class SettlementTests(PostgresFixture postgres) : ApiTestBase(post
     [Fact]
     public async Task Only_successful_operations_can_be_settled()
     {
-        var (_, reference) = await AddPaymentAsync(10_000, succeed: false);
+        var (declinedId, _) = await AddPaymentAsync(10_000, succeed: false);
+        await RecordAsync(declinedId, GatewayResult.Declined("ch_declined", "card_declined"));
         using var admin = await CreateAdminAsync();
 
-        AssertCounts(await ImportAsync(admin, Charge(reference, 10_000, 0)), missingInLedger: 1);
+        AssertCounts(await ImportAsync(admin, Charge("ch_declined", 10_000, 0)), missingInLedger: 1);
+    }
+
+    [Fact]
+    public async Task Refunds_follow_the_same_rules_as_charges()
+    {
+        var (paymentId, _) = await AddPaymentAsync(10_000);
+        var settled = await AddRefundAsync(paymentId, 1_000);
+        var wrongAmount = await AddRefundAsync(paymentId, 2_000);
+        await AddRefundAsync(paymentId, 3_000, GatewayResult.Declined("re_declined", "insufficient_funds"));
+        using var admin = await CreateAdminAsync();
+        AssertCounts(await ImportAsync(admin, Refund(settled, 1_000, 0)), matched: 1);
+
+        var import = await ImportAsync(
+            admin, Refund(settled, 1_000, 0), Refund(wrongAmount, 1_999, 0), Refund("re_declined", 3_000, 0));
+
+        AssertCounts(import, alreadySettled: 1, amountMismatch: 1, missingInLedger: 1);
+        var mismatch = (await GetReportAsync(admin, import)).GetProperty("discrepancies")[1];
+        Assert.Equal(2_000, mismatch.GetProperty("expected_amount").GetInt64());
+        Assert.Equal("BRL", mismatch.GetProperty("expected_currency").GetString());
+        Assert.Equal(paymentId, mismatch.GetProperty("payment_id").GetGuid());
+        await AssertBalancesAsync(cash: -1_000, receivable: 10_000 - 2_000, gatewayFees: 0);
+    }
+
+    [Fact]
+    public async Task A_second_refund_with_the_same_reference_is_not_hidden()
+    {
+        var old = DateTimeOffset.UtcNow.AddDays(-5);
+        var (paymentId, charge) = await AddPaymentAsync(10_000, succeededAt: old);
+        await AddRefundAsync(paymentId, 3_000, GatewayResult.Approved("re_same"), old);
+        await AddRefundAsync(paymentId, 3_000, GatewayResult.Approved("re_same"), old);
+        using var admin = await CreateAdminAsync();
+
+        var import = await ImportAsync(admin, Charge(charge, 10_000, 0), Refund("re_same", 3_000, 0));
+
+        AssertCounts(import, matched: 2);
+        var missing = (await GetReportAsync(admin, import)).GetProperty("missing_in_settlement");
+        Assert.Equal("re_same", Assert.Single(missing.EnumerateArray()).GetProperty("gateway_reference").GetString());
+    }
+
+    [Fact]
+    public async Task Operations_of_another_provider_are_neither_settled_nor_reported()
+    {
+        var old = DateTimeOffset.UtcNow.AddDays(-5);
+        var (paymentId, charge) = await AddPaymentAsync(10_000, succeededAt: old, provider: "other");
+        var refund = await AddRefundAsync(paymentId, 3_000, succeededAt: old);
+        using var admin = await CreateAdminAsync();
+
+        var import = await ImportAsync(admin, Charge(charge, 10_000, 0), Refund(refund, 3_000, 0));
+        var later = await ImportAsync(admin, Charge("ch_unknown", 1, 0));
+
+        AssertCounts(import, missingInLedger: 2);
+        Assert.Empty((await GetReportAsync(admin, later)).GetProperty("missing_in_settlement").EnumerateArray());
     }
 
     [Theory]
-    [InlineData("ch_2,charge,100,0,99,BRL,2027-01-15T12:00:00Z")]
+    [InlineData("ch_2,charge,100,0,99,BRL,2026-12-15T12:00:00Z")]
     [InlineData("not a line")]
     public async Task A_malformed_file_is_rejected_and_stores_nothing(string badLine)
     {
@@ -129,8 +182,30 @@ public sealed class SettlementTests(PostgresFixture postgres) : ApiTestBase(post
         Assert.Equal(9, statuses.Count(status => status == HttpStatusCode.Conflict));
         Assert.Equal(HttpStatusCode.Conflict, later.StatusCode);
         await using var context = CreateContext();
+        Assert.Equal(
+            (await context.Settlements.SingleAsync(CancellationToken)).Id,
+            (await ReadJsonAsync(later)).GetProperty("settlement_id").GetGuid());
         Assert.Equal(1, await context.SettlementLines.CountAsync(CancellationToken));
         await AssertBalancesAsync(cash: 9_750, receivable: 0, gatewayFees: 250);
+    }
+
+    [Fact]
+    public async Task An_import_that_waits_too_long_for_another_one_can_be_tried_again()
+    {
+        await using var factory = CreateFactory(("Settlements:ImportWait", "00:00:00.200"));
+        using var admin = await CreateAdminAsync(factory);
+        await using var context = CreateContext();
+        await using var running = await context.Database.BeginTransactionAsync(CancellationToken);
+        await context.Database.ExecuteSqlAsync(
+            $"SELECT pg_advisory_xact_lock(hashtextextended('settlements', 0))", CancellationToken);
+
+        using var busy = await PostAsync(admin, File(Charge("ch_1", 1, 0)));
+        await running.RollbackAsync(CancellationToken);
+        using var retry = await PostAsync(admin, File(Charge("ch_1", 1, 0)));
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, busy.StatusCode);
+        Assert.NotNull(busy.Headers.RetryAfter);
+        Assert.Equal(HttpStatusCode.Created, retry.StatusCode);
     }
 
     [Fact]
@@ -169,7 +244,7 @@ public sealed class SettlementTests(PostgresFixture postgres) : ApiTestBase(post
     [Fact]
     public async Task Lines_of_another_provider_are_not_evaluated()
     {
-        var (_, reference) = await AddPaymentAsync(10_000);
+        var (_, reference) = await AddPaymentAsync(10_000, succeededAt: DateTimeOffset.UtcNow.AddDays(-5));
         await using (var context = CreateContext())
         {
             var entry = new SettlementEntry(
@@ -184,6 +259,7 @@ public sealed class SettlementTests(PostgresFixture postgres) : ApiTestBase(post
         var import = await ImportAsync(admin, Charge("ch_unknown", 1, 0));
 
         Assert.Equal(0, import.GetProperty("earlier_lines_resolved").GetInt32());
+        Assert.Single((await GetReportAsync(admin, import)).GetProperty("missing_in_settlement").EnumerateArray());
         await AssertBalancesAsync(cash: 0, receivable: 10_000, gatewayFees: 0);
         await using var verification = CreateContext();
         Assert.Equal(2, await verification.SettlementLines.CountAsync(
@@ -210,10 +286,14 @@ public sealed class SettlementTests(PostgresFixture postgres) : ApiTestBase(post
         await AddPaymentAsync(20_000, succeededAt: now.AddHours(-47));
         var (_, wrongAmount) = await AddPaymentAsync(300, succeededAt: now.AddDays(-5));
         var oldRefund = await AddRefundAsync(oldId, 400, succeededAt: now.AddHours(-48.5));
+        await AddRefundAsync(oldId, 600, succeededAt: now.AddHours(-47));
         await AddPaymentAsync(500, succeed: false);
         using var admin = await CreateAdminAsync();
 
-        var report = await GetReportAsync(admin, await ImportAsync(admin, Charge(wrongAmount, 1, 0)));
+        var report = await GetReportAsync(admin, await ImportAsync(
+            admin,
+            Charge(wrongAmount, 1, 0),
+            Refund(oldReference, 10_000, 0))); // The wrong type, so the charge is still missing.
 
         Assert.Equal(2, report.GetProperty("summary").GetProperty("missing_in_settlement").GetInt32());
         var missing = report.GetProperty("missing_in_settlement").EnumerateArray().ToArray();
@@ -290,13 +370,13 @@ public sealed class SettlementTests(PostgresFixture postgres) : ApiTestBase(post
         Assert.Equal(HttpStatusCode.BadRequest, adminToken.StatusCode);
     }
 
-    private static DateTimeOffset SettledAt => new(2027, 1, 15, 12, 0, 0, TimeSpan.Zero);
+    private static DateTimeOffset SettledAt => new(2026, 12, 15, 12, 0, 0, TimeSpan.Zero);
 
     private static string Charge(string reference, long gross, long fee, string currency = "BRL") =>
-        $"{reference},charge,{gross},{fee},{gross - fee},{currency},2027-01-15T12:00:00Z";
+        $"{reference},charge,{gross},{fee},{gross - fee},{currency},2026-12-15T12:00:00Z";
 
     private static string Refund(string reference, long gross, long fee) =>
-        $"{reference},refund,{gross},{fee},{-(gross + fee)},BRL,2027-01-15T12:00:00Z";
+        $"{reference},refund,{gross},{fee},{-(gross + fee)},BRL,2026-12-15T12:00:00Z";
 
     private static string File(params string[] lines) => string.Join('\n', [Header, .. lines]);
 
@@ -340,13 +420,13 @@ public sealed class SettlementTests(PostgresFixture postgres) : ApiTestBase(post
     }
 
     private async Task<(Guid Id, string GatewayReference)> AddPaymentAsync(
-        long amount, bool succeed = true, DateTimeOffset? succeededAt = null)
+        long amount, bool succeed = true, DateTimeOffset? succeededAt = null, string provider = "fake")
     {
         var reference = $"ch_{++_references}";
         await using var context = CreateContext();
         var merchant = await context.Merchants.SingleAsync(row => row.Name == "Acme", CancellationToken);
         var payment = Payment.Create(
-            merchant, amount, Currency.BRL, "order-1", "tok_success", "fake", DateTimeOffset.UtcNow);
+            merchant, amount, Currency.BRL, "order-1", "tok_success", provider, DateTimeOffset.UtcNow);
         payment.StartProcessing(DateTimeOffset.UtcNow);
         context.Payments.Add(payment);
         await context.SaveChangesAsync(CancellationToken);
@@ -359,17 +439,21 @@ public sealed class SettlementTests(PostgresFixture postgres) : ApiTestBase(post
         return (payment.Id, reference);
     }
 
-    private async Task SucceedAsync(Guid paymentId, string reference, DateTimeOffset? at = null)
+    private Task SucceedAsync(Guid paymentId, string reference, DateTimeOffset? at = null) =>
+        RecordAsync(paymentId, GatewayResult.Approved(reference), at);
+
+    private async Task RecordAsync(Guid paymentId, GatewayResult result, DateTimeOffset? at = null)
     {
         await using var context = CreateContext();
         await new PaymentResults(
                 context, new LedgerWriter(context), new FixedTime(at), NullLogger<PaymentResults>.Instance)
-            .RecordAsync(paymentId, GatewayResult.Approved(reference), CancellationToken);
+            .RecordAsync(paymentId, result, CancellationToken);
     }
 
-    private async Task<string> AddRefundAsync(Guid paymentId, long amount, DateTimeOffset? succeededAt = null)
+    private async Task<string> AddRefundAsync(
+        Guid paymentId, long amount, GatewayResult? result = null, DateTimeOffset? succeededAt = null)
     {
-        var reference = $"re_{++_references}";
+        result ??= GatewayResult.Approved($"re_{++_references}");
         await using var context = CreateContext();
         var payment = await context.Payments.SingleAsync(row => row.Id == paymentId, CancellationToken);
         var refund = Domain.Payments.Refund.Create(payment, amount, DateTimeOffset.UtcNow);
@@ -379,8 +463,8 @@ public sealed class SettlementTests(PostgresFixture postgres) : ApiTestBase(post
         context.ChangeTracker.Clear();
         await new RefundResults(
                 context, new LedgerWriter(context), new FixedTime(succeededAt), NullLogger<RefundResults>.Instance)
-            .RecordAsync(refund.Id, GatewayResult.Approved(reference), CancellationToken);
-        return reference;
+            .RecordAsync(refund.Id, result, CancellationToken);
+        return result.GatewayReference!;
     }
 
     private sealed class FixedTime(DateTimeOffset? now) : TimeProvider

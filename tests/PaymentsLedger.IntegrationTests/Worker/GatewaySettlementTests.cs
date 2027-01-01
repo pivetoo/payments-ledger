@@ -58,9 +58,11 @@ public sealed class GatewaySettlementTests(PostgresFixture postgres, RabbitMqFix
     {
         await CreateOperationsAsync();
 
-        var yesterday = await GetSettlementFileAsync($"?date={DateTime.UtcNow.AddDays(-2):yyyy-MM-dd}");
+        var twoDaysAgo = await GetSettlementFileAsync($"?date={DateTime.UtcNow.AddDays(-2):yyyy-MM-dd}");
+        var today = await GetSettlementFileAsync($"?date={DateTime.UtcNow:yyyy-MM-dd}");
 
-        Assert.Single(yesterday.Trim().Split('\n'));
+        Assert.Single(twoDaysAgo.Trim().Split('\n'));
+        Assert.Equal(5, today.Trim().Split('\n').Length);
     }
 
     /// <summary>Three charges, a declined one and a refund.</summary>

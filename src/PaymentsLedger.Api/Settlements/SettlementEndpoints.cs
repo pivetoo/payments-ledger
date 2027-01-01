@@ -48,7 +48,8 @@ public static class SettlementEndpoints
             .ProducesProblem(StatusCodes.Status409Conflict)
             .ProducesProblem(StatusCodes.Status413PayloadTooLarge)
             .ProducesProblem(StatusCodes.Status415UnsupportedMediaType)
-            .ProducesValidationProblem(StatusCodes.Status422UnprocessableEntity);
+            .ProducesValidationProblem(StatusCodes.Status422UnprocessableEntity)
+            .ProducesProblem(StatusCodes.Status503ServiceUnavailable);
 
         group.MapGet("{id:guid}/reconciliation", GetReconciliationAsync)
             .WithSummary("Compare a settlement file with the ledger")
@@ -58,7 +59,8 @@ public static class SettlementEndpoints
 
     /// <param name="provider">The gateway that produced the file.</param>
     private static async Task<IResult> ImportAsync(
-        string? provider, HttpRequest request, SettlementImporter importer, CancellationToken cancellationToken)
+        string? provider, HttpRequest request, HttpResponse response, SettlementImporter importer,
+        TimeProvider timeProvider, CancellationToken cancellationToken)
     {
         if (provider != FakeGatewayClient.Provider)
         {
@@ -71,7 +73,7 @@ public static class SettlementEndpoints
         using var body = new MemoryStream();
         await request.Body.CopyToAsync(body, cancellationToken);
         var content = body.ToArray();
-        var file = SettlementFile.Parse(content);
+        var file = SettlementFile.Parse(content, timeProvider.GetUtcNow());
 
         if (file.Errors.Count > 0)
         {
@@ -81,15 +83,27 @@ public static class SettlementEndpoints
                 statusCode: StatusCodes.Status422UnprocessableEntity);
         }
 
-        var import = await importer.ImportAsync(
-            provider, SHA256.HashData(content), file.Entries, cancellationToken);
-
-        if (import is null)
+        switch (await importer.ImportAsync(provider, SHA256.HashData(content), file.Entries, cancellationToken))
         {
-            return Results.Problem(
-                "This file was already imported.", statusCode: StatusCodes.Status409Conflict);
-        }
+            case ImportedSettlement imported:
+                return Describe(imported);
 
+            case RepeatedSettlement repeated:
+                // The id helps a client that did not receive the first answer.
+                return Results.Problem(
+                    "This file was already imported.", statusCode: StatusCodes.Status409Conflict,
+                    extensions: new Dictionary<string, object?> { ["settlement_id"] = repeated.SettlementId });
+
+            default:
+                response.Headers.RetryAfter = "30";
+                return Results.Problem(
+                    "Another import is running. Nothing was imported, so try again shortly.",
+                    statusCode: StatusCodes.Status503ServiceUnavailable);
+        }
+    }
+
+    private static IResult Describe(ImportedSettlement import)
+    {
         var settlement = import.Settlement;
         return Results.Created($"{BasePath}/{settlement.Id}/reconciliation", new SettlementResponse(
             settlement.Id, settlement.Provider, settlement.ImportedAt, settlement.Lines.Count,
