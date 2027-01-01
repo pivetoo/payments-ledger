@@ -7,8 +7,10 @@ using PaymentsLedger.Api.Gateways;
 using PaymentsLedger.Api.Idempotency;
 using PaymentsLedger.Api.Payments;
 using PaymentsLedger.Api.Refunds;
+using PaymentsLedger.Api.Webhooks;
 using PaymentsLedger.Infrastructure;
 using PaymentsLedger.Infrastructure.Gateways;
+using PaymentsLedger.Infrastructure.Webhooks;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -17,6 +19,7 @@ builder.Logging.AddFilter("Microsoft.AspNetCore.Hosting.Diagnostics", LogLevel.W
 
 builder.Services.AddInfrastructure(builder.Configuration);
 builder.Services.AddFakeGateway(builder.Configuration, TimeSpan.FromSeconds(10));
+builder.Services.AddSecretProtector(builder.Configuration);
 builder.Services.AddMerchantAuthentication(builder.Configuration, builder.Environment);
 builder.Services.AddScoped<IdempotencyHandler>();
 builder.Services.AddProblemDetails();
@@ -59,6 +62,7 @@ app.MapOpenApi().AllowAnonymous();
 app.MapTokenEndpoint();
 app.MapPaymentEndpoints();
 app.MapRefundEndpoints();
+app.MapMerchantWebhooks();
 app.MapGatewayWebhooks();
 
 app.Run();

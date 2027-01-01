@@ -2,7 +2,7 @@
 
 A payments API built around a double-entry ledger, designed to stay correct when things fail: no duplicate charges, no lost cents, no lost events.
 
-**Status:** early development. Payments are created, charged at a simulated gateway and posted to the ledger. Payments can be refunded in full or in part. Charges and refunds recover on their own from timeouts, gateway errors and crashes. Webhooks to merchants come next. See the [design document](docs/specs/2026-12-30-payments-ledger-design.md) for what is being built and why.
+**Status:** early development. Payments are created, charged at a simulated gateway and posted to the ledger. Payments can be refunded in full or in part. Charges and refunds recover on their own from timeouts, gateway errors and crashes. Merchants are told about results through signed webhooks. Settlement and reconciliation come next. See the [design document](docs/specs/2026-12-30-payments-ledger-design.md) for what is being built and why.
 
 > This is a study project. It is not PCI certified and must not be used to process real payments.
 
@@ -68,11 +68,22 @@ curl -i http://localhost:8080/v1/payments/<id>/refunds \
   -d '{"amount": 3000}'
 ```
 
+To be told when payments and refunds finish, register an address before creating them. Any address that answers `2xx` works for a first look, such as the health check of the fake gateway:
+
+```sh
+curl -i http://localhost:8080/v1/webhook-endpoints \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"url": "http://fake-gateway:8080/health/live"}'
+
+curl http://localhost:8080/v1/webhook-deliveries -H "Authorization: Bearer $TOKEN"
+```
+
 With the services running, `sh scripts/smoke-test.sh` checks this flow, including a gateway that never answers, a worker killed after the gateway charged and a payment created while RabbitMQ is stopped. Start the services with `FIRST_CHECK_DELAY=00:00:15` to make it faster.
 
 The API description is at http://localhost:8080/openapi/v1.json.
 
-Tokens last one hour. Locally they are signed with a temporary key, so they stop working when the API restarts, unless `Auth__SigningKeyPem` is set. Outside development the API requires HTTPS, a key in `Auth__SigningKeyPem` and its public address in `Auth__Issuer`. The API always requires `Gateway__WebhookSecret`.
+Tokens last one hour. Locally they are signed with a temporary key, so they stop working when the API restarts, unless `Auth__SigningKeyPem` is set. Outside development the API requires HTTPS, a key in `Auth__SigningKeyPem` and its public address in `Auth__Issuer`. The API always requires `Gateway__WebhookSecret`, and the API and the worker require the same `Webhooks__EncryptionKey`: 32 random bytes in base64, for example from `openssl rand -base64 32`. There is no key rotation, so changing it makes the secrets of existing webhook endpoints unreadable.
 
 ## How idempotency works
 
@@ -99,7 +110,7 @@ The lock ends with the transaction, so a crash cannot leave a key stuck. Rejecte
 | The worker stops after the gateway approved | The message returns, and the worker asks the gateway before charging again |
 | The gateway times out or answers with an error | The payment stays in `processing`, because a timeout is not a decline, and is checked later |
 | PostgreSQL is down | The message is tried again until it works, waiting longer each time |
-| A message cannot be read, or fails 5 times for another reason | It goes to a dead-letter queue, `payments.charge.dead` or `payments.refund.dead`, and does not block the others |
+| A message cannot be read, or fails 5 times for another reason | It goes to a dead-letter queue, `payments.charge.dead`, `payments.refund.dead` or `payments.webhook.dead`, and does not block the others |
 
 The gateway receives the payment id as an idempotency key, so submitting twice cannot charge twice.
 
@@ -128,7 +139,76 @@ A refund is processed and recovered the same way as a payment, with its own queu
 | The amount exceeds what remains, or nothing remains | `422` |
 | The payment belongs to another merchant | `404` |
 
-### Simulate failures
+## Webhooks
+
+`POST /v1/webhook-endpoints` registers an address and returns its secret. The secret is shown only once and is stored encrypted. From then on, every active endpoint of the merchant receives `payment.succeeded`, `payment.failed`, `refund.succeeded` and `refund.failed`:
+
+```json
+{
+  "id": "0199f3a2-7c11-7e90-b1d4-2f6a9c0e5b77",
+  "type": "payment.succeeded",
+  "created_at": "2027-01-01T12:00:00+00:00",
+  "data": {
+    "id": "0199f3a2-5a20-7b03-9c1e-0d4b8f6a2e19",
+    "status": "succeeded",
+    "amount": 10000,
+    "currency": "BRL",
+    "reference": "order-1042"
+  }
+}
+```
+
+The `data` of a refund has a `payment_id` instead of a `reference`.
+
+### Verify the signature
+
+Every request has a header such as `Webhook-Signature: t=1798804800,v1=5f8a...`. The value of `v1` is the HMAC-SHA256, in lowercase hexadecimal, of `t`, a dot and the body. The key is the whole secret, including `whsec_`.
+
+```csharp
+static bool IsAuthentic(string header, byte[] body, string secret)
+{
+    if (header.Split(',') is not [['t', '=', .. var time], ['v', '1', '=', .. var signature]]
+        || !long.TryParse(time, out var seconds)
+        || Math.Abs(DateTimeOffset.UtcNow.ToUnixTimeSeconds() - seconds) > 300)
+    {
+        return false;
+    }
+
+    byte[] signed = [.. Encoding.UTF8.GetBytes($"{time}."), .. body];
+    var expected = Convert.ToHexStringLower(HMACSHA256.HashData(Encoding.UTF8.GetBytes(secret), signed));
+
+    return CryptographicOperations.FixedTimeEquals(
+        Encoding.UTF8.GetBytes(expected), Encoding.UTF8.GetBytes(signature));
+}
+```
+
+- Use the bytes as they arrived. Parsing the JSON and writing it again changes them.
+- Reject old timestamps, so that a captured request cannot be sent again later. Each attempt is signed again, so a retry is never too old.
+
+### Ignore repeated events
+
+An event may arrive more than once, for example when your answer is lost on the way, and events may arrive in any order. The `id` is the same in every attempt and for every endpoint. Store it with a unique constraint in the same transaction as your own change, and answer `2xx` if it is already there:
+
+```sql
+INSERT INTO received_events (id) VALUES (@id) ON CONFLICT DO NOTHING;
+-- No row inserted: the event was already handled.
+```
+
+### Retries
+
+- Any `2xx` within 10 seconds is a success. Everything else is tried again, including redirects, which are not followed.
+- There are 8 attempts over about 24 hours, after 1 min, 5 min, 30 min, 2 h, 4 h, 7 h and 10 h, each with up to 10% more at random. Then the delivery is `failed`.
+- `GET /v1/webhook-deliveries` lists the deliveries, filtered by `status`. An empty `last_response_code` means that there was no answer.
+- `POST /v1/webhook-deliveries/{id}/retry` makes one more attempt. It answers `409` while the delivery is still `pending`.
+- If the worker stops while sending, the delivery is sent again a minute later.
+
+### Where webhooks can go
+
+A merchant chooses the address, so it must not become a way into the internal network. Outside development only `https` is accepted. The worker checks the IP address at the moment it connects, after resolving the name, and refuses private, local and reserved ones. Checking only at registration would not be enough, because the name can point somewhere else later.
+
+**Known limitation:** an endpoint cannot be listed, changed or removed through the API.
+
+## Simulate failures
 
 The payment token selects how the fake gateway behaves:
 

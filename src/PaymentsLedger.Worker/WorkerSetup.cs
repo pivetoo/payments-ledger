@@ -5,6 +5,7 @@ using PaymentsLedger.Worker.Maintenance;
 using PaymentsLedger.Worker.Messaging;
 using PaymentsLedger.Worker.Recovery;
 using PaymentsLedger.Worker.Refunds;
+using PaymentsLedger.Worker.Webhooks;
 
 namespace PaymentsLedger.Worker;
 
@@ -27,12 +28,18 @@ public sealed class WorkerOptions
 
     public TimeSpan SweepInterval { get; init; } = TimeSpan.FromSeconds(5);
 
+    public TimeSpan WebhookPollInterval { get; init; } = TimeSpan.FromSeconds(1);
+
+    /// <summary>How long a merchant has to answer.</summary>
+    public TimeSpan WebhookTimeout { get; init; } = TimeSpan.FromSeconds(10);
+
     public TimeSpan KeyCleanupInterval { get; init; } = TimeSpan.FromHours(1);
 }
 
 public static class WorkerSetup
 {
-    public static IServiceCollection AddWorker(this IServiceCollection services, IConfiguration configuration)
+    public static IServiceCollection AddWorker(
+        this IServiceCollection services, IConfiguration configuration, IHostEnvironment environment)
     {
         configuration.GetRequiredSetting(FakeGatewaySetup.BaseUrlSetting);
 
@@ -48,6 +55,7 @@ public static class WorkerSetup
         services.AddHostedService<RefundConsumer>();
         services.AddSingleton<RecoverySweep>();
         services.AddHostedService(provider => provider.GetRequiredService<RecoverySweep>());
+        services.AddWebhooks(configuration, environment, options);
         services.AddHostedService<IdempotencyKeyCleanup>();
 
         return services;

@@ -1,5 +1,6 @@
 #!/bin/sh
-# Checks the running Compose services from the outside: payments are charged and refunded once and never lost,
+# Checks the running Compose services from the outside: payments are charged and refunded once, merchants are told
+# about the results, and nothing is lost,
 # even when the gateway does not answer, the worker is killed or RabbitMQ is stopped.
 # Start the services with FIRST_CHECK_DELAY=00:00:15 to avoid waiting a minute for the first recovery check.
 set -eu
@@ -75,6 +76,26 @@ expect_refunded_once() {
   [ "$(journals_of "$1")" = 1 ] || fail "$2, but the ledger has $(journals_of "$1") journals"
 }
 
+# Any address that answers 2xx works as a merchant here.
+endpoint=$(curl -sS --fail "$api/v1/webhook-endpoints" \
+  -H "Authorization: Bearer $token" -H "Content-Type: application/json" \
+  -d '{"url": "http://fake-gateway:8080/health/live"}' | sed -n 's/^{"id": *"\([^"]*\)".*/\1/p')
+[ -n "$endpoint" ] || fail "no webhook endpoint was registered"
+
+# Takes how many webhooks the endpoint should have received.
+expect_webhooks() {
+  for _ in $(seq 1 30); do
+    delivered=$(curl -sS --fail "$api/v1/webhook-deliveries?status=delivered&limit=100" \
+      -H "Authorization: Bearer $token" | grep -o "\"endpoint_id\": *\"$endpoint\"" | wc -l)
+    if [ "$delivered" -eq "$1" ]; then
+      echo "ok: $1 webhooks are delivered"
+      return
+    fi
+    sleep 1
+  done
+  fail "$1 webhooks should have been delivered, but there are $delivered"
+}
+
 charged=$(create_payment "smoke-$run-1" tok_success)
 expect_charged_once "$charged" "a payment is charged"
 expect_refunded_once "$(create_refund "$charged" "smoke-$run-1-refund" 3000)" "part of a payment is refunded"
@@ -107,3 +128,6 @@ sleep 3
 trap - EXIT
 docker compose start rabbitmq
 expect_charged_once "$waiting" "a payment created while RabbitMQ was stopped is charged"
+
+# Four payments and two refunds.
+expect_webhooks 6

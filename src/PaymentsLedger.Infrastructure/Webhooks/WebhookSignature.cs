@@ -2,13 +2,23 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 
-namespace PaymentsLedger.Infrastructure.Gateways;
+namespace PaymentsLedger.Infrastructure.Webhooks;
 
-/// <summary>Checks signatures in the form <c>t=unix-seconds,v1=hex</c>, an HMAC-SHA256 of <c>timestamp.body</c>.</summary>
+/// <summary>
+/// Signatures in the form <c>t=unix-seconds,v1=hex</c>, an HMAC-SHA256 of <c>timestamp.body</c>. The gateway signs
+/// its notifications this way, and so do we when notifying merchants.
+/// </summary>
 public static class WebhookSignature
 {
     /// <summary>Limits how long a captured notification can be sent again.</summary>
     private static readonly TimeSpan Tolerance = TimeSpan.FromMinutes(5);
+
+    public static string Create(ReadOnlySpan<byte> body, string secret, DateTimeOffset now)
+    {
+        var timestamp = now.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture);
+
+        return $"t={timestamp},v1={ComputeHash(timestamp, body, secret)}";
+    }
 
     public static bool IsValid(string? header, ReadOnlySpan<byte> body, string? secret, DateTimeOffset now)
     {
@@ -29,10 +39,14 @@ public static class WebhookSignature
             return false;
         }
 
-        byte[] signed = [.. Encoding.UTF8.GetBytes($"{timestampPart[2..]}."), .. body];
-        var expected = HMACSHA256.HashData(Encoding.UTF8.GetBytes(secret), signed);
-
         return CryptographicOperations.FixedTimeEquals(
-            Encoding.ASCII.GetBytes(Convert.ToHexStringLower(expected)), Encoding.UTF8.GetBytes(hashPart[3..]));
+            Encoding.ASCII.GetBytes(ComputeHash(timestampPart[2..], body, secret)), Encoding.UTF8.GetBytes(hashPart[3..]));
+    }
+
+    private static string ComputeHash(string timestamp, ReadOnlySpan<byte> body, string secret)
+    {
+        byte[] signed = [.. Encoding.UTF8.GetBytes($"{timestamp}."), .. body];
+
+        return Convert.ToHexStringLower(HMACSHA256.HashData(Encoding.UTF8.GetBytes(secret), signed));
     }
 }

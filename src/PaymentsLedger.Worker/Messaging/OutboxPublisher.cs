@@ -82,7 +82,7 @@ public sealed class OutboxPublisher(
         await channel.BasicPublishAsync(
             Topology.Exchange,
             routingKey: message.Type,
-            mandatory: Topology.RequiresQueue(message.Type),
+            mandatory: true,
             new BasicProperties
             {
                 MessageId = message.Id.ToString(),
