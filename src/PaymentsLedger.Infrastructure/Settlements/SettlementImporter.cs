@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 using PaymentsLedger.Domain.Ledger;
 using PaymentsLedger.Domain.Payments;
 using PaymentsLedger.Domain.Settlements;
@@ -6,30 +7,46 @@ using PaymentsLedger.Infrastructure.Persistence;
 
 namespace PaymentsLedger.Infrastructure.Settlements;
 
+public abstract record SettlementImport;
+
 /// <param name="EarlierLinesResolved">Lines of earlier files that were missing in the ledger and no longer are.</param>
-public sealed record SettlementImport(Settlement Settlement, int EarlierLinesResolved);
+public sealed record ImportedSettlement(Settlement Settlement, int EarlierLinesResolved) : SettlementImport;
+
+/// <summary>The same file was imported before, as this settlement.</summary>
+public sealed record RepeatedSettlement(Guid SettlementId) : SettlementImport;
+
+/// <summary>Another import did not finish in time. Nothing was changed.</summary>
+public sealed record BusySettlement : SettlementImport;
 
 /// <summary>
 /// Compares a settlement file with the payments and refunds, and posts what agrees. Differences are only recorded:
 /// deciding what to do about them is up to a person.
 /// </summary>
-public sealed class SettlementImporter(PaymentsDbContext context, LedgerWriter ledger, TimeProvider timeProvider)
+public sealed class SettlementImporter(
+    PaymentsDbContext context, LedgerWriter ledger, TimeProvider timeProvider, SettlementOptions options)
 {
+    /// <summary>A large file takes longer than usual.</summary>
+    private static readonly TimeSpan CommandTimeout = TimeSpan.FromMinutes(2);
+
     private sealed record Operation(Guid Id, string GatewayReference, long Amount, Currency Currency);
 
-    /// <returns>Null if the same file was already imported.</returns>
-    public async Task<SettlementImport?> ImportAsync(
+    public async Task<SettlementImport> ImportAsync(
         string provider, byte[] fileHash, IReadOnlyList<SettlementEntry> entries, CancellationToken cancellationToken)
     {
+        context.Database.SetCommandTimeout(CommandTimeout);
         await using var transaction = await context.Database.BeginTransactionAsync(cancellationToken);
 
-        // One import at a time, so that two files cannot settle the same payment.
-        await context.Database.ExecuteSqlAsync(
-            $"SELECT pg_advisory_xact_lock(hashtextextended('settlements', 0))", cancellationToken);
-
-        if (await context.Settlements.AnyAsync(row => row.FileHash == fileHash, cancellationToken))
+        if (!await TryLockAsync(cancellationToken))
         {
-            return null;
+            return new BusySettlement();
+        }
+
+        var repeatedId = await context.Settlements.Where(row => row.FileHash == fileHash)
+            .Select(row => (Guid?)row.Id).SingleOrDefaultAsync(cancellationToken);
+
+        if (repeatedId is not null)
+        {
+            return new RepeatedSettlement(repeatedId.Value);
         }
 
         var settlement = new Settlement(provider, fileHash, entries, timeProvider.GetUtcNow());
@@ -49,8 +66,30 @@ public sealed class SettlementImporter(PaymentsDbContext context, LedgerWriter l
         await context.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
 
-        return new SettlementImport(
+        return new ImportedSettlement(
             settlement, earlierLines.Count(line => line.Result != SettlementResult.MissingInLedger));
+    }
+
+    /// <summary>One import at a time, so that two files cannot settle the same payment.</summary>
+    private async Task<bool> TryLockAsync(CancellationToken cancellationToken)
+    {
+        // The setting lasts until the transaction ends. Zero would mean waiting forever.
+        var wait = $"{Math.Max(1, (long)options.ImportWait.TotalMilliseconds)}ms";
+
+        try
+        {
+            await context.Database.ExecuteSqlAsync(
+                $"SELECT set_config('lock_timeout', {wait}, true)", cancellationToken);
+            await context.Database.ExecuteSqlAsync(
+                $"SELECT pg_advisory_xact_lock(hashtextextended('settlements', 0))", cancellationToken);
+            await context.Database.ExecuteSqlAsync(
+                $"SELECT set_config('lock_timeout', '0', true)", cancellationToken);
+            return true;
+        }
+        catch (PostgresException exception) when (exception.SqlState == PostgresErrorCodes.LockNotAvailable)
+        {
+            return false;
+        }
     }
 
     private async Task EvaluateAsync(
@@ -115,8 +154,8 @@ public sealed class SettlementImporter(PaymentsDbContext context, LedgerWriter l
                 refund.Id, refund.GatewayReference!, refund.Amount, refund.Payment.Currency))
             .ToListAsync(cancellationToken));
 
-    // The database does not prevent two refunds with one reference. The first is settled and the other one is
-    // never found in a file, so nothing is hidden.
+    // The database does not prevent two refunds with one reference. Only the first can be settled, and the report
+    // shows the other one as missing in the settlement.
     private static Dictionary<string, Operation> ByReference(List<Operation> operations) =>
         operations.GroupBy(operation => operation.GatewayReference)
             .ToDictionary(group => group.Key, group => group.MinBy(operation => operation.Id)!);

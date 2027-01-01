@@ -64,9 +64,15 @@ namespace PaymentsLedger.Infrastructure.Persistence.Migrations
                 column: "gateway_reference");
 
             migrationBuilder.CreateIndex(
-                name: "ix_settlement_lines_gateway_reference_type",
+                name: "ix_settlement_lines_gateway_reference",
                 table: "settlement_lines",
-                columns: new[] { "gateway_reference", "type" });
+                column: "gateway_reference",
+                filter: "operation_id IS NULL");
+
+            migrationBuilder.CreateIndex(
+                name: "ix_settlement_lines_operation_id",
+                table: "settlement_lines",
+                column: "operation_id");
 
             migrationBuilder.CreateIndex(
                 name: "ix_settlement_lines_result",

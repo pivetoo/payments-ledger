@@ -6,6 +6,8 @@ namespace PaymentsLedger.UnitTests.Settlements;
 
 public class SettlementFileTests
 {
+    private static readonly DateTimeOffset Now = new(2027, 1, 20, 12, 0, 0, TimeSpan.Zero);
+
     private const string Header = "gateway_reference,type,gross_amount,fee_amount,net_amount,currency,settled_at";
     private const string Charge = "ch_1,charge,10000,250,9750,BRL,2027-01-15T12:00:00Z";
 
@@ -74,6 +76,12 @@ public class SettlementFileTests
     [InlineData("ch_1,charge,10000,250,9750,BRL,2027-01-15T12:00:00")]
     [InlineData("ch_1,charge,10000,250,9750,BRL,15/01/2027")]
     [InlineData("ch_1,charge,10000,250,9750,BRL,2027-02-30T12:00:00Z")]
+    [InlineData("ch_1,charge,10000,250,9750,BRL,0001-01-01T00:00:00Z")]
+    [InlineData("ch_1,charge,10000,250,9750,BRL,2027-01-21T12:00:01Z")]
+    [InlineData("ch_1,charge,010000,250,9750,BRL,2027-01-15T12:00:00Z")]
+    [InlineData("ch_1,charge,10000\0,250,9750,BRL,2027-01-15T12:00:00Z")]
+    [InlineData("ch_1,charge,10000,250,+9750,BRL,2027-01-15T12:00:00Z")]
+    [InlineData("ch_1,charge,0,0,-0,BRL,2027-01-15T12:00:00Z")]
     [InlineData("")]
     public void Rejects_the_whole_file_because_of_one_line(string line)
     {
@@ -88,7 +96,7 @@ public class SettlementFileTests
     {
         byte[] content = [.. Encoding.UTF8.GetBytes($"{Header}\n"), 0xFF, 0xFE];
 
-        Assert.NotEmpty(SettlementFile.Parse(content).Errors);
+        Assert.NotEmpty(SettlementFile.Parse(content, Now).Errors);
     }
 
     [Fact]
@@ -99,5 +107,5 @@ public class SettlementFileTests
         Assert.Equal(SettlementFile.MaxErrors, file.Errors.Count);
     }
 
-    private static SettlementFile Parse(string text) => SettlementFile.Parse(Encoding.UTF8.GetBytes(text));
+    private static SettlementFile Parse(string text) => SettlementFile.Parse(Encoding.UTF8.GetBytes(text), Now);
 }

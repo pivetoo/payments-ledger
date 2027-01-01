@@ -82,7 +82,8 @@ public static class AuthenticationSetup
             .AddMerchantPolicy(Scopes.PaymentsWrite)
             .AddPolicy(Scopes.LedgerAdmin, policy => policy
                 .RequireAuthenticatedUser()
-                .RequireAssertion(context => context.User.HasScope(Scopes.LedgerAdmin)));
+                .RequireAssertion(context =>
+                    context.User.HasScope(Scopes.LedgerAdmin) && !context.User.HasClaim(MerchantClaims.MerchantId)));
 
         return services;
     }

@@ -5,21 +5,23 @@ namespace PaymentsLedger.Infrastructure.Settlements;
 
 public static class SettlementSetup
 {
-    private const string ExpectedWithinSetting = "Settlements:ExpectedWithin";
-
     public static IServiceCollection AddSettlements(this IServiceCollection services, IConfiguration configuration)
     {
-        var expectedWithin = configuration.GetValue(ExpectedWithinSetting, TimeSpan.FromDays(2));
-
-        if (expectedWithin < TimeSpan.Zero)
-        {
-            throw new InvalidOperationException($"Setting '{ExpectedWithinSetting}' cannot be negative.");
-        }
-
-        services.AddSingleton(new SettlementOptions(expectedWithin));
+        services.AddSingleton(new SettlementOptions(
+            ExpectedWithin: GetPeriod(configuration, "Settlements:ExpectedWithin", TimeSpan.FromDays(2)),
+            ImportWait: GetPeriod(configuration, "Settlements:ImportWait", TimeSpan.FromSeconds(30))));
         services.AddScoped<SettlementImporter>();
         services.AddScoped<ReconciliationReader>();
 
         return services;
+    }
+
+    private static TimeSpan GetPeriod(IConfiguration configuration, string name, TimeSpan defaultValue)
+    {
+        var value = configuration.GetValue(name, defaultValue);
+
+        return value >= TimeSpan.Zero
+            ? value
+            : throw new InvalidOperationException($"Setting '{name}' cannot be negative.");
     }
 }

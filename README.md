@@ -252,10 +252,10 @@ Each line gets one result:
 | `missing_in_ledger` | We have no successful charge or refund with this reference |
 | `already_settled` | An earlier line settled it |
 
-The report also lists `missing_in_settlement`: charges and refunds of the provider that succeeded more than 2 days ago and are in no file. This part is calculated when the report is read, and it lists the 1,000 oldest. `Settlements__ExpectedWithin` changes the period, for example `1.12:00:00` for a day and a half.
+The report also lists `missing_in_settlement`: charges and refunds of the provider that succeeded more than 2 days ago and are in no file. This part is calculated when the report is read, and it lists the 1,000 oldest. `Settlements__ExpectedWithin` changes the period. To see the operation that the example file leaves out without waiting, start the services with `SETTLEMENT_EXPECTED_WITHIN=00:00:00`.
 
 - **A file is imported entirely or not at all.** If one line cannot be read, or its net amount is wrong, the answer is `422` with the line numbers and nothing is stored.
-- **Nothing is settled twice.** The same file is rejected with `409`. Imports run one at a time, and a unique constraint in the ledger is the last barrier.
+- **Nothing is settled twice.** The same file is rejected with `409` and the id of the first import. Imports run one at a time: one that waits more than 30 seconds for another gets `503` and can be sent again. In addition, a unique constraint in the ledger makes a second journal impossible.
 - **Nothing is corrected automatically.** Only matching lines are posted. A person decides what to do about the rest.
 - **Order does not matter.** A payment that was recovered late can be in a file before its success is recorded here. Every import checks the earlier `missing_in_ledger` lines of the same provider again.
 

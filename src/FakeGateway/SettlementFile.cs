@@ -28,7 +28,7 @@ internal static class SettlementFile
         if (plantDiscrepancies && lines.Count >= 3)
         {
             lines.RemoveAt(lines.Count - 1);
-            lines[0] = lines[0] with { Gross = lines[0].Gross + 1 };
+            lines[0] = lines[0] with { Gross = lines[0].Gross - 1 };
             lines.Add(lines[1]);
             lines.Add(lines[1] with { Reference = "ch_unknown" });
         }

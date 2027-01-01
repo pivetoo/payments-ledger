@@ -34,8 +34,9 @@ internal sealed class SettlementConfiguration :
         builder.Property(line => line.Id).ValueGeneratedNever();
         builder.HasIndex(line => new { line.SettlementId, line.LineNumber }).IsUnique();
 
-        // Serves the search for operations that are in no file.
-        builder.HasIndex(line => new { line.GatewayReference, line.Type });
+        // Both serve the search for operations that are in no file.
+        builder.HasIndex(line => line.OperationId);
+        builder.HasIndex(line => line.GatewayReference).HasFilter("operation_id IS NULL");
 
         // Serves the lines that each import evaluates again.
         builder.HasIndex(line => line.Result).HasFilter("result = 'missing_in_ledger'");
