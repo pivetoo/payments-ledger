@@ -132,6 +132,8 @@ public sealed class SettlementTests(PostgresFixture postgres) : ApiTestBase(post
         var old = DateTimeOffset.UtcNow.AddDays(-5);
         var (paymentId, charge) = await AddPaymentAsync(10_000, succeededAt: old, provider: "other");
         var refund = await AddRefundAsync(paymentId, 3_000, succeededAt: old);
+        var (inNoFile, _) = await AddPaymentAsync(10_000, succeededAt: old, provider: "other");
+        await AddRefundAsync(inNoFile, 3_000, succeededAt: old);
         using var admin = await CreateAdminAsync();
 
         var import = await ImportAsync(admin, Charge(charge, 10_000, 0), Refund(refund, 3_000, 0));
