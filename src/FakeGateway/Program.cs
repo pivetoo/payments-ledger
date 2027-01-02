@@ -1,5 +1,4 @@
 using System.Text.Json;
-using OpenTelemetry;
 using OpenTelemetry.Resources;
 using OpenTelemetry.Trace;
 
@@ -21,7 +20,7 @@ public sealed class Program
 
         if (!string.IsNullOrWhiteSpace(builder.Configuration["OTEL_EXPORTER_OTLP_ENDPOINT"]))
         {
-            telemetry.UseOtlpExporter();
+            telemetry.WithTracing(tracing => tracing.AddOtlpExporter());
         }
 
         builder.Services.AddHealthChecks();

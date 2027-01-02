@@ -39,7 +39,8 @@
           "expr": "max(last_over_time(payments_ledger_ledger_unbalanced_journals[30s]))",
           "legendFormat": "",
           "interval": "5s",
-          "range": true
+          "range": false,
+          "instant": true
         }
       ],
       "fieldConfig": {
@@ -100,7 +101,8 @@
           "expr": "max by (operation) (last_over_time(payments_ledger_operations_oldest_processing_age_seconds[30s]))",
           "legendFormat": "{{operation}}",
           "interval": "5s",
-          "range": true
+          "range": false,
+          "instant": true
         }
       ],
       "fieldConfig": {
@@ -165,7 +167,8 @@
           "expr": "max(last_over_time(payments_ledger_outbox_lag_seconds[30s]))",
           "legendFormat": "",
           "interval": "5s",
-          "range": true
+          "range": false,
+          "instant": true
         }
       ],
       "fieldConfig": {
@@ -230,7 +233,8 @@
           "expr": "max by (status) (last_over_time(payments_ledger_operations_open{operation=\"payment\"}[30s]))",
           "legendFormat": "{{status}}",
           "interval": "5s",
-          "range": true
+          "range": false,
+          "instant": true
         }
       ],
       "fieldConfig": {
@@ -275,9 +279,9 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (operation, status) (increase(payments_ledger_operations_finished_total[1m]))",
+          "expr": "sum by (operation, status) (rate(payments_ledger_operations_finished_total[$__rate_interval])) * 60",
           "legendFormat": "{{operation}} {{status}}",
-          "interval": "5s",
+          "interval": "15s",
           "range": true
         }
       ],
@@ -384,9 +388,9 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "histogram_quantile(0.5, sum by (le) (rate(payments_ledger_operation_duration_seconds_bucket{operation=\"payment\"}[1m])))",
+          "expr": "histogram_quantile(0.5, sum by (le) (rate(payments_ledger_operation_duration_seconds_bucket{operation=\"payment\"}[$__rate_interval])))",
           "legendFormat": "p50",
-          "interval": "5s",
+          "interval": "15s",
           "range": true
         },
         {
@@ -395,9 +399,9 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(payments_ledger_operation_duration_seconds_bucket{operation=\"payment\"}[1m])))",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(payments_ledger_operation_duration_seconds_bucket{operation=\"payment\"}[$__rate_interval])))",
           "legendFormat": "p95",
-          "interval": "5s",
+          "interval": "15s",
           "range": true
         },
         {
@@ -406,9 +410,9 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "histogram_quantile(0.99, sum by (le) (rate(payments_ledger_operation_duration_seconds_bucket{operation=\"payment\"}[1m])))",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(payments_ledger_operation_duration_seconds_bucket{operation=\"payment\"}[$__rate_interval])))",
           "legendFormat": "p99",
-          "interval": "5s",
+          "interval": "15s",
           "range": true
         }
       ],
@@ -507,9 +511,9 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (result) (increase(payments_ledger_webhook_attempts_total[1m]))",
+          "expr": "sum by (result) (rate(payments_ledger_webhook_attempts_total[$__rate_interval])) * 60",
           "legendFormat": "{{result}}",
-          "interval": "5s",
+          "interval": "15s",
           "range": true
         }
       ],

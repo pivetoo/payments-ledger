@@ -328,6 +328,8 @@ Docker Compose also starts Grafana, with the dashboard already loaded: open http
 
 A single trace covers the request to the API, the event in the outbox, RabbitMQ, the worker, the gateway and the gateway's notification. Most of that happens after the API has answered, so the outbox stores the trace context with the event, and the message carries it to the worker.
 
+![One trace: the API answers in 9 ms, then the worker charges the payment at a gateway that takes 3 seconds](docs/images/trace.png)
+
 Open a row of **Recent charges** to see it. To find a payment by its id, search in Explore, with Tempo:
 
 ```
@@ -355,6 +357,7 @@ A payment that needed a later check, such as `tok_timeout`, has more than one tr
 ### What is not collected
 
 - Traces contain no payment tokens, access tokens, secrets or webhook addresses, which may include a merchant's token. A test searches every span for them. SQL appears without its values.
+- Logs are not sent. They stay in the output of each service.
 - Health checks and the worker's searches for new work create no traces.
 
 Payments do not depend on any of this. Traces and metrics are sent in the background, and dropped if nobody receives them. Without `OTEL_EXPORTER_OTLP_ENDPOINT` nothing is sent. Any OpenTelemetry collector works, not only this Grafana image, which is meant for development.

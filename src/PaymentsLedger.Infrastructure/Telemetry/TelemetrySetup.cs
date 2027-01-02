@@ -24,7 +24,9 @@ public static class TelemetrySetup
         var telemetry = services.AddOpenTelemetry()
             .ConfigureResource(resource => resource.AddService(serviceName))
             .WithTracing(tracing => tracing
-                .SetSampler(new ParentBasedSampler(new IdleWorkFilter()))
+                // A merchant may send its own trace context, but does not decide whether we record the payment.
+                .SetSampler(new ParentBasedSampler(
+                    new IdleWorkFilter(), remoteParentNotSampled: new AlwaysOnSampler()))
                 .AddSource(Tracing.Source.Name)
                 .AddHttpClientInstrumentation()
                 .AddNpgsql())
@@ -32,7 +34,9 @@ public static class TelemetrySetup
 
         if (!string.IsNullOrWhiteSpace(configuration[EndpointSetting]))
         {
-            telemetry.UseOtlpExporter();
+            // UseOtlpExporter would send the logs too, and they may contain anything.
+            telemetry.WithTracing(tracing => tracing.AddOtlpExporter())
+                .WithMetrics(metrics => metrics.AddOtlpExporter());
         }
 
         services.AddHostedService<CounterStart>();

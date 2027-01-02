@@ -11,6 +11,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using OpenTelemetry;
+using OpenTelemetry.Logs;
 using OpenTelemetry.Trace;
 using PaymentsLedger.Domain.Payments;
 using PaymentsLedger.Worker.Recovery;
@@ -53,6 +54,27 @@ public sealed class TracingTests(PostgresFixture postgres, RabbitMqFixture rabbi
         Assert.Single(trace, span => span.DisplayName == "publish payment.succeeded");
         Assert.Single(trace, IsConsumer("payments.webhook"));
         Assert.Contains(trace, span => span.Source.Name == "Npgsql" && span.ParentSpanId == consumed.SpanId);
+    }
+
+    [Fact]
+    public async Task A_caller_cannot_switch_the_trace_off()
+    {
+        await using var services = await StartAsync();
+        using var authorized = await CreateApiClientAsync(services.Api);
+        // Without a propagator, the client does not replace the header with one of its own.
+        using var client = new HttpClient(new SocketsHttpHandler { ActivityHeadersPropagator = null })
+        {
+            BaseAddress = new Uri(GetAddress(services.Api))
+        };
+        client.DefaultRequestHeaders.Authorization = authorized.DefaultRequestHeaders.Authorization;
+        // The last part says that the merchant does not record this trace.
+        client.DefaultRequestHeaders.Add("traceparent", "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-00");
+
+        await PostPaymentAsync(client, "tok_success");
+
+        await WaitForSpansAsync(
+            span => IsServer(span, "POST", "/v1/payments/"), IsConsumer("payments.charge"),
+            span => IsServer(span, "POST", "/charges"));
     }
 
     [Fact]
@@ -154,6 +176,9 @@ public sealed class TracingTests(PostgresFixture postgres, RabbitMqFixture rabbi
         var worker = await StartWorkerAsync(new Dictionary<string, string?> { [setting] = closedPort });
         await using var api = await CreateApiAsync(new Dictionary<string, string> { [setting] = closedPort });
         using var client = await CreateApiClientAsync(api);
+        // Logs may contain anything, so they stay here.
+        Assert.Null(worker.Services.GetService<LoggerProvider>());
+        Assert.Null(api.Services.GetService<LoggerProvider>());
 
         var paymentId = await PostPaymentAsync(client, "tok_success");
         await WaitForStatusAsync(paymentId, PaymentStatus.Succeeded);
