@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
 using PaymentsLedger.Domain.Ledger;
 using PaymentsLedger.Infrastructure.Persistence;
 
@@ -71,7 +72,9 @@ public sealed class LedgerQueryTests(PostgresFixture postgres) : LedgerApiTestBa
         Assert.Equal(
             ["debit merchant_payable 3000 BRL", "credit gateway_receivable 3000 BRL"], DescribeEntries(refund));
         var entries = refund.GetProperty("entries");
-        Assert.NotEqual(Guid.Empty, entries[0].GetProperty("merchant_id").GetGuid());
+        await using var context = CreateContext();
+        var merchant = await context.Merchants.SingleAsync(row => row.Name == "Acme", CancellationToken);
+        Assert.Equal(merchant.Id, entries[0].GetProperty("merchant_id").GetGuid());
         Assert.Equal(JsonValueKind.Null, entries[1].GetProperty("merchant_id").ValueKind);
     }
 
@@ -104,27 +107,30 @@ public sealed class LedgerQueryTests(PostgresFixture postgres) : LedgerApiTestBa
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Pages_contain_every_journal_once_and_newest_first(bool filtered)
+    [InlineData(false, 3, new[] { 2, 2, 2 })]
+    [InlineData(true, 3, new[] { 2, 2 })]
+    [InlineData(true, 4, new[] { 2, 2, 1 })]
+    public async Task Pages_contain_every_journal_once_and_newest_first(bool filtered, int refunds, int[] sizes)
     {
         var (paymentId, _) = await AddPaymentAsync(10_000);
-        for (var i = 0; i < 4; i++)
+        var (otherId, _) = await AddPaymentAsync(10_000);
+        await AddRefundAsync(otherId, 100);
+        for (var i = 0; i < refunds; i++)
         {
             await AddRefundAsync(paymentId, 100);
         }
 
         using var admin = await CreateAdminAsync();
         var filter = filtered ? $"&payment_id={paymentId}" : "";
-        var all = Ids(await GetJournalsAsync(admin));
-        var paged = new List<Guid>();
-        var sizes = new List<int>();
+        var expected = (await GetJournalsAsync(admin)).GetProperty("data").EnumerateArray()
+            .Where(row => !filtered || row.GetProperty("payment_id").GetGuid() == paymentId)
+            .Select(row => row.GetProperty("id").GetGuid()).ToArray();
+        var pages = new List<Guid[]>();
 
         for (var cursor = ""; ;)
         {
             var page = await GetJournalsAsync(admin, $"?limit=2{filter}{cursor}");
-            paged.AddRange(Ids(page));
-            sizes.Add(Ids(page).Length);
+            pages.Add(Ids(page));
             if (page.GetProperty("next_cursor").ValueKind == JsonValueKind.Null)
             {
                 break;
@@ -133,9 +139,25 @@ public sealed class LedgerQueryTests(PostgresFixture postgres) : LedgerApiTestBa
             cursor = $"&cursor={page.GetProperty("next_cursor").GetGuid()}";
         }
 
-        Assert.Equal(5, all.Length);
-        Assert.Equal(all, paged);
-        Assert.Equal([2, 2, 1], sizes);
+        Assert.Equal(sizes, pages.Select(page => page.Length));
+        Assert.Equal(expected, pages.SelectMany(page => page));
+    }
+
+    [Fact]
+    public async Task A_page_has_20_journals_by_default()
+    {
+        var (paymentId, _) = await AddPaymentAsync(10_000);
+        for (var i = 0; i < 20; i++)
+        {
+            await AddRefundAsync(paymentId, 1);
+        }
+
+        using var admin = await CreateAdminAsync();
+
+        var page = await GetJournalsAsync(admin);
+
+        Assert.Equal(20, Ids(page).Length);
+        Assert.Equal(Ids(page)[^1], page.GetProperty("next_cursor").GetGuid());
     }
 
     [Theory]
