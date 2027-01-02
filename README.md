@@ -211,6 +211,52 @@ A merchant chooses the address, so it must not become a way into the internal ne
 
 **Known limitation:** an endpoint cannot be listed, changed or removed through the API. If a secret is lost or leaks, registering the address again gives a new one, but the old endpoint keeps sending its own copy of every event.
 
+## Read the ledger
+
+A merchant sees what the platform owes it, in each currency it has used:
+
+```sh
+curl http://localhost:8080/v1/balances -H "Authorization: Bearer $TOKEN"
+```
+
+```json
+{ "data": [{ "currency": "BRL", "amount": 6600 }] }
+```
+
+This is the result of a payment of 10000 with a platform fee of 4%, followed by a refund of 3000. The amount is the sum of the ledger entries of the merchant, so it cannot disagree with them. It is negative when the merchant owes the platform, for example after a full refund, because the fee is not returned.
+
+Admins see the journals behind it, newest first. With `payment_id` the list has the journals of one payment and its refunds:
+
+```sh
+ADMIN_TOKEN=$(curl -s http://localhost:8080/connect/token \
+  -d grant_type=client_credentials -d client_id=finance -d client_secret=local_only \
+  -d scope=ledger:admin | sed -n 's/.*"access_token": *"\([^"]*\)".*/\1/p')
+
+curl "http://localhost:8080/v1/ledger/journals?payment_id=<id>" -H "Authorization: Bearer $ADMIN_TOKEN"
+```
+
+```json
+{
+  "data": [
+    {
+      "id": "0199f3a2-9b40-7d15-a3c8-6e1f0b7d4a52",
+      "event_type": "payment_succeeded",
+      "source_id": "0199f3a2-5a20-7b03-9c1e-0d4b8f6a2e19",
+      "payment_id": "0199f3a2-5a20-7b03-9c1e-0d4b8f6a2e19",
+      "occurred_at": "2027-01-01T12:00:00+00:00",
+      "entries": [
+        { "account": "gateway_receivable", "merchant_id": null, "direction": "debit", "amount": 10000, "currency": "BRL" },
+        { "account": "merchant_payable", "merchant_id": "0199f3a1-02de-7c44-8f5b-93a7c1d0e6b8", "direction": "credit", "amount": 9600, "currency": "BRL" },
+        { "account": "platform_fee_revenue", "merchant_id": null, "direction": "credit", "amount": 400, "currency": "BRL" }
+      ]
+    }
+  ],
+  "next_cursor": null
+}
+```
+
+The `source_id` is the payment or refund that caused the journal. Lists return 20 rows, or up to 100 with `limit`. To get the next page, send `next_cursor` back as `cursor`.
+
 ## Settlement and reconciliation
 
 An approved charge is a promise: the gateway still owes the money. Later it pays and sends a settlement file, which says how much it paid for each charge and what it kept as a fee. Importing that file answers two questions: did we receive everything we expected, and does the gateway agree with our records?

@@ -3,20 +3,16 @@ using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Logging.Abstractions;
 using PaymentsLedger.Domain.Ledger;
 using PaymentsLedger.Domain.Payments;
 using PaymentsLedger.Domain.Settlements;
-using PaymentsLedger.Infrastructure.Payments;
 using PaymentsLedger.Infrastructure.Persistence;
 
 namespace PaymentsLedger.IntegrationTests.Api;
 
-public sealed class SettlementTests(PostgresFixture postgres) : ApiTestBase(postgres)
+public sealed class SettlementTests(PostgresFixture postgres) : LedgerApiTestBase(postgres)
 {
     private const string Header = "gateway_reference,type,gross_amount,fee_amount,net_amount,currency,settled_at";
-
-    private int _references;
 
     [Fact]
     public async Task A_matching_charge_is_settled_in_the_ledger()
@@ -382,9 +378,6 @@ public sealed class SettlementTests(PostgresFixture postgres) : ApiTestBase(post
 
     private static string File(params string[] lines) => string.Join('\n', [Header, .. lines]);
 
-    private Task<HttpClient> CreateAdminAsync(ApiFactory? factory = null) =>
-        CreateClientAsync("finance", AdminScope, factory);
-
     private static Task<HttpResponseMessage> PostAsync(HttpClient client, string file, string query = "?provider=fake") =>
         client.PostAsync(
             $"/v1/settlements{query}", new StringContent(file, Encoding.UTF8, "text/csv"), CancellationToken);
@@ -419,58 +412,5 @@ public sealed class SettlementTests(PostgresFixture postgres) : ApiTestBase(post
             await balances.GetAsync(AccountKey.Platform(AccountCode.Cash, Currency.BRL), CancellationToken),
             await balances.GetAsync(AccountKey.Platform(AccountCode.GatewayReceivable, Currency.BRL), CancellationToken),
             await balances.GetAsync(AccountKey.Platform(AccountCode.GatewayFeeExpense, Currency.BRL), CancellationToken)));
-    }
-
-    private async Task<(Guid Id, string GatewayReference)> AddPaymentAsync(
-        long amount, bool succeed = true, DateTimeOffset? succeededAt = null, string provider = "fake")
-    {
-        var reference = $"ch_{++_references}";
-        await using var context = CreateContext();
-        var merchant = await context.Merchants.SingleAsync(row => row.Name == "Acme", CancellationToken);
-        var payment = Payment.Create(
-            merchant, amount, Currency.BRL, "order-1", "tok_success", provider, DateTimeOffset.UtcNow);
-        payment.StartProcessing(DateTimeOffset.UtcNow);
-        context.Payments.Add(payment);
-        await context.SaveChangesAsync(CancellationToken);
-
-        if (succeed)
-        {
-            await SucceedAsync(payment.Id, reference, succeededAt);
-        }
-
-        return (payment.Id, reference);
-    }
-
-    private Task SucceedAsync(Guid paymentId, string reference, DateTimeOffset? at = null) =>
-        RecordAsync(paymentId, GatewayResult.Approved(reference), at);
-
-    private async Task RecordAsync(Guid paymentId, GatewayResult result, DateTimeOffset? at = null)
-    {
-        await using var context = CreateContext();
-        await new PaymentResults(
-                context, new LedgerWriter(context), new FixedTime(at), NullLogger<PaymentResults>.Instance)
-            .RecordAsync(paymentId, result, CancellationToken);
-    }
-
-    private async Task<string> AddRefundAsync(
-        Guid paymentId, long amount, GatewayResult? result = null, DateTimeOffset? succeededAt = null)
-    {
-        result ??= GatewayResult.Approved($"re_{++_references}");
-        await using var context = CreateContext();
-        var payment = await context.Payments.SingleAsync(row => row.Id == paymentId, CancellationToken);
-        var refund = Domain.Payments.Refund.Create(payment, amount, DateTimeOffset.UtcNow);
-        refund.StartProcessing(DateTimeOffset.UtcNow);
-        context.Refunds.Add(refund);
-        await context.SaveChangesAsync(CancellationToken);
-        context.ChangeTracker.Clear();
-        await new RefundResults(
-                context, new LedgerWriter(context), new FixedTime(succeededAt), NullLogger<RefundResults>.Instance)
-            .RecordAsync(refund.Id, result, CancellationToken);
-        return result.GatewayReference!;
-    }
-
-    private sealed class FixedTime(DateTimeOffset? now) : TimeProvider
-    {
-        public override DateTimeOffset GetUtcNow() => now ?? DateTimeOffset.UtcNow;
     }
 }

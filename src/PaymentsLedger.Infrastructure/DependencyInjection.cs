@@ -37,6 +37,7 @@ public static class DependencyInjection
         });
         services.AddScoped<LedgerWriter>();
         services.AddScoped<LedgerBalances>();
+        services.AddScoped<LedgerReader>();
         services.AddScoped<PaymentResults>();
         services.AddScoped<RefundResults>();
 
