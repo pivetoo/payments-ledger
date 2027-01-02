@@ -152,3 +152,11 @@ for id in "$charged" "$unanswered" "$killed" "$waiting"; do
 done
 [ "$(import_settlement)" = 409 ] || fail "the same settlement file should have been rejected"
 echo "ok: every payment is settled once"
+
+journals=$(curl -sS --fail "$api/v1/ledger/journals?payment_id=$charged" -H "Authorization: Bearer $admin_token" |
+  grep -o '"event_type": *"[a-z_]*"' | sed 's/.*"\([a-z_]*\)"$/\1/' | sort | tr '\n' ' ')
+[ "$journals" = "payment_settled payment_succeeded refund_settled refund_succeeded " ] ||
+  fail "the journals of payment $charged should show its whole history, but are: $journals"
+curl -sS --fail "$api/v1/balances" -H "Authorization: Bearer $token" | grep -q '"currency": *"BRL"' ||
+  fail "the merchant should have a balance"
+echo "ok: the ledger shows the history of a payment"
