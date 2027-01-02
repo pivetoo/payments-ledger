@@ -225,7 +225,7 @@ curl http://localhost:8080/v1/balances -H "Authorization: Bearer $TOKEN"
 
 This is the result of a payment of 10000 with a platform fee of 4%, followed by a refund of 3000. The amount is the sum of the ledger entries of the merchant, so it cannot disagree with them. It is negative when the merchant owes the platform, for example after a full refund, because the fee is not returned.
 
-Admins see the journals behind it, newest first. With `payment_id` the list has the journals of one payment and its refunds:
+Admins see the journals behind it, the most recently recorded first. With `payment_id` the list has the journals of one payment and its refunds:
 
 ```sh
 ADMIN_TOKEN=$(curl -s http://localhost:8080/connect/token \
@@ -238,6 +238,17 @@ curl "http://localhost:8080/v1/ledger/journals?payment_id=<id>" -H "Authorizatio
 ```json
 {
   "data": [
+    {
+      "id": "0199f3a4-1c08-7a63-b5e2-4d9f7c3a8e10",
+      "event_type": "refund_succeeded",
+      "source_id": "0199f3a3-e2b7-7f21-8d06-b1c5a9e43f78",
+      "payment_id": "0199f3a2-5a20-7b03-9c1e-0d4b8f6a2e19",
+      "occurred_at": "2027-01-01T12:02:00+00:00",
+      "entries": [
+        { "account": "merchant_payable", "merchant_id": "0199f3a1-02de-7c44-8f5b-93a7c1d0e6b8", "direction": "debit", "amount": 3000, "currency": "BRL" },
+        { "account": "gateway_receivable", "merchant_id": null, "direction": "credit", "amount": 3000, "currency": "BRL" }
+      ]
+    },
     {
       "id": "0199f3a2-9b40-7d15-a3c8-6e1f0b7d4a52",
       "event_type": "payment_succeeded",
