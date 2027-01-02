@@ -21,6 +21,9 @@ internal sealed class RefundConfiguration : IEntityTypeConfiguration<Refund>
         // Serves the recovery sweep. It only holds refunds without a final status, so it stays small.
         builder.HasIndex(refund => refund.NextCheckAt).HasFilter("status = 'processing'");
 
+        // Serves the metrics about refunds without a final status.
+        builder.HasIndex(refund => new { refund.Status, refund.CreatedAt }).HasFilter("status IN ('pending', 'processing')");
+
         // Serves the settlement import, which looks refunds up by the gateway's reference.
         builder.HasIndex(refund => refund.GatewayReference);
     }

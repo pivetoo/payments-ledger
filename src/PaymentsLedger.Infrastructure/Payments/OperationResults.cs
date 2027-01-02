@@ -2,6 +2,7 @@ using Microsoft.Extensions.Logging;
 using PaymentsLedger.Domain.Payments;
 using PaymentsLedger.Infrastructure.Messaging;
 using PaymentsLedger.Infrastructure.Persistence;
+using PaymentsLedger.Infrastructure.Telemetry;
 
 namespace PaymentsLedger.Infrastructure.Payments;
 
@@ -10,7 +11,7 @@ namespace PaymentsLedger.Infrastructure.Payments;
 /// notifications all come through here, in any order and possibly at the same time.
 /// </summary>
 public abstract class OperationResults<TOperation>(
-    PaymentsDbContext context, TimeProvider timeProvider, ILogger logger)
+    PaymentsDbContext context, TimeProvider timeProvider, PaymentMetrics metrics, ILogger logger)
     where TOperation : GatewayOperation
 {
     protected PaymentsDbContext Context { get; } = context;
@@ -28,13 +29,23 @@ public abstract class OperationResults<TOperation>(
     public async Task RecordAsync(Guid id, GatewayResult result, CancellationToken cancellationToken)
     {
         await using var transaction = await Context.Database.BeginTransactionAsync(cancellationToken);
-        await ApplyAsync(await LockAsync(id, cancellationToken), result, cancellationToken);
+        var operation = await LockAsync(id, cancellationToken);
+        var finished = await ApplyAsync(operation, result, cancellationToken);
         await Context.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
+
+        if (finished)
+        {
+            CountFinished(operation);
+        }
     }
 
+    /// <summary>Call this after the commit, so that a result that was not stored is not counted.</summary>
+    public void CountFinished(TOperation operation) => metrics.CountFinished(operation, timeProvider.GetUtcNow());
+
     /// <summary>Applies a result to a locked operation. The caller saves and commits.</summary>
-    public async Task ApplyAsync(TOperation operation, GatewayResult result, CancellationToken cancellationToken)
+    /// <returns>True if the operation now has its final status.</returns>
+    public async Task<bool> ApplyAsync(TOperation operation, GatewayResult result, CancellationToken cancellationToken)
     {
         if (operation.Status is PaymentStatus.Succeeded or PaymentStatus.Failed)
         {
@@ -47,7 +58,7 @@ public abstract class OperationResults<TOperation>(
                     operation.Status, operation.GatewayReference);
             }
 
-            return;
+            return false;
         }
 
         var now = timeProvider.GetUtcNow();
@@ -58,17 +69,17 @@ public abstract class OperationResults<TOperation>(
                 operation.Succeed(result.GatewayReference!);
                 await PostAsync(operation, now, cancellationToken);
                 Context.OutboxMessages.Add(OutboxMessage.For(SucceededEvent(operation), now));
-                break;
+                return true;
 
             case GatewayOutcome.Declined:
                 operation.Fail(result.GatewayReference, result.FailureCode!);
                 Context.OutboxMessages.Add(OutboxMessage.For(FailedEvent(operation), now));
-                break;
+                return true;
 
             default:
                 // Not a decline: the operation stays in processing until a later check gets a definite answer.
                 logger.LogWarning("{Operation} {Id} has no definite result yet", typeof(TOperation).Name, operation.Id);
-                break;
+                return false;
         }
     }
 

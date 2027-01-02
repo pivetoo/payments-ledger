@@ -1,8 +1,10 @@
 using PaymentsLedger.Infrastructure;
 using PaymentsLedger.Infrastructure.Gateways;
+using PaymentsLedger.Infrastructure.Telemetry;
 using PaymentsLedger.Worker.Charges;
 using PaymentsLedger.Worker.Maintenance;
 using PaymentsLedger.Worker.Messaging;
+using PaymentsLedger.Worker.Monitoring;
 using PaymentsLedger.Worker.Recovery;
 using PaymentsLedger.Worker.Refunds;
 using PaymentsLedger.Worker.Webhooks;
@@ -33,6 +35,12 @@ public sealed class WorkerOptions
     /// <summary>How long a merchant has to answer.</summary>
     public TimeSpan WebhookTimeout { get; init; } = TimeSpan.FromSeconds(10);
 
+    /// <summary>How often the database is read for the metrics about what is waiting.</summary>
+    public TimeSpan MetricsInterval { get; init; } = TimeSpan.FromSeconds(15);
+
+    /// <summary>How often the whole ledger is read to check that every journal balances.</summary>
+    public TimeSpan LedgerCheckInterval { get; init; } = TimeSpan.FromMinutes(10);
+
     public TimeSpan KeyCleanupInterval { get; init; } = TimeSpan.FromHours(1);
 }
 
@@ -45,6 +53,7 @@ public static class WorkerSetup
 
         var options = configuration.GetSection("Worker").Get<WorkerOptions>() ?? new WorkerOptions();
 
+        services.AddTelemetry(configuration, "payments-ledger-worker");
         services.AddInfrastructure(configuration);
         services.AddSingleton(options);
         services.AddFakeGateway(configuration, options.GatewayTimeout);
@@ -57,6 +66,8 @@ public static class WorkerSetup
         services.AddHostedService(provider => provider.GetRequiredService<RecoverySweep>());
         services.AddWebhooks(configuration, environment, options);
         services.AddHostedService<IdempotencyKeyCleanup>();
+        services.AddSingleton<StateMonitor>();
+        services.AddHostedService(provider => provider.GetRequiredService<StateMonitor>());
 
         return services;
     }

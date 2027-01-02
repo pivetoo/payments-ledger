@@ -2,7 +2,7 @@
 
 A payments API built around a double-entry ledger, designed to stay correct when things fail: no duplicate charges, no lost cents, no lost events.
 
-**Status:** early development. Payments are created, charged at a simulated gateway and posted to the ledger. Payments can be refunded in full or in part. Charges and refunds recover on their own from timeouts, gateway errors and crashes. Merchants are told about results through signed webhooks. The gateway's settlement files are imported and compared with the ledger. Metrics and load tests come next. See the [design document](docs/specs/2026-12-30-payments-ledger-design.md) for what is being built and why.
+**Status:** early development. Payments are created, charged at a simulated gateway and posted to the ledger. Payments can be refunded in full or in part. Charges and refunds recover on their own from timeouts, gateway errors and crashes. Merchants are told about results through signed webhooks. The gateway's settlement files are imported and compared with the ledger. Traces and metrics are collected with OpenTelemetry and shown in Grafana. Load tests come next. See the [design document](docs/specs/2026-12-30-payments-ledger-design.md) for what is being built and why.
 
 > This is a study project. It is not PCI certified and must not be used to process real payments.
 
@@ -317,6 +317,50 @@ The report also lists `missing_in_settlement`: charges and refunds of the provid
 - **Order does not matter.** A payment that was recovered late can be in a file before its success is recorded here. Every import checks the earlier `missing_in_ledger` lines of the same provider again.
 
 A file can have up to 1 MB. Split a larger one into several files, each with the header.
+
+## Observability
+
+Docker Compose also starts Grafana, with the dashboard already loaded: open http://localhost:3000. Create some payments first, including `tok_declined` and `tok_timeout`.
+
+![The Grafana dashboard, with no unbalanced journals, payments per minute, processing time, waiting time and webhook attempts](docs/images/dashboard.png)
+
+### Follow one payment
+
+A single trace covers the request to the API, the event in the outbox, RabbitMQ, the worker, the gateway and the gateway's notification. Most of that happens after the API has answered, so the outbox stores the trace context with the event, and the message carries it to the worker.
+
+![One trace: the API answers in 9 ms, then the worker charges the payment at a gateway that takes 3 seconds](docs/images/trace.png)
+
+Open a row of **Recent charges** to see it. To find a payment by its id, search in Explore, with Tempo:
+
+```
+{ span.payments_ledger.operation.id = "<id>" }
+```
+
+A payment that needed a later check, such as `tok_timeout`, has more than one trace. The check starts its own, and the search finds them all.
+
+### Metrics
+
+| Metric | Meaning |
+|---|---|
+| `payments_ledger.operations.finished` | Payments and refunds that succeeded or failed |
+| `payments_ledger.operation.duration` | Time from the request to the final status |
+| `payments_ledger.operations.open` | Payments and refunds that are pending or processing |
+| `payments_ledger.operations.oldest_processing_age` | How long the oldest one has waited for the gateway |
+| `payments_ledger.outbox.lag` | Age of the oldest event that was not published |
+| `payments_ledger.webhook.attempts` | Webhooks delivered, to be retried, or failed for good |
+| `payments_ledger.ledger.unbalanced_journals` | Always zero. The database prevents it, and this check proves it |
+
+- **Results are counted after the commit**, so a result that was rolled back is never counted.
+- **What is waiting is read from the database** every 15 seconds. The ledger check reads every entry, so it runs every 10 minutes (`Worker__LedgerCheckInterval`).
+- **A value that cannot be read disappears** instead of staying at zero, because zero would look healthy.
+
+### What is not collected
+
+- Traces contain no payment tokens, access tokens, secrets or webhook addresses, which may include a merchant's token. A test searches every span for them. SQL appears without its values.
+- Logs are not sent. They stay in the output of each service.
+- Health checks and the worker's searches for new work create no traces.
+
+Payments do not depend on any of this. Traces and metrics are sent in the background, and dropped if nobody receives them. Without `OTEL_EXPORTER_OTLP_ENDPOINT` nothing is sent. Any OpenTelemetry collector works, not only this Grafana image, which is meant for development.
 
 ## Simulate failures
 

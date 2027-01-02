@@ -9,7 +9,7 @@ using Microsoft.AspNetCore.Hosting.Server;
 
 namespace PaymentsLedger.IntegrationTests.Worker;
 
-public sealed record ReceivedWebhook(string Path, string Signature, string? ContentType, byte[] Body);
+public sealed record ReceivedWebhook(string Path, string Signature, string? ContentType, byte[] Body, string[] Headers);
 
 /// <summary>A merchant's server, on a real port so that the worker uses its real network code.</summary>
 public sealed class WebhookReceiver : IAsyncDisposable
@@ -47,7 +47,7 @@ public sealed class WebhookReceiver : IAsyncDisposable
         await context.Request.Body.CopyToAsync(body);
         Received.Enqueue(new ReceivedWebhook(
             context.Request.Path, context.Request.Headers["Webhook-Signature"].ToString(),
-            context.Request.ContentType, body.ToArray()));
+            context.Request.ContentType, body.ToArray(), [.. context.Request.Headers.Keys]));
         await Respond(context);
     }
 }

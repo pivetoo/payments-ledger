@@ -1,8 +1,11 @@
+using System.Diagnostics;
 using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using Npgsql;
 using PaymentsLedger.Infrastructure.Messaging;
 using PaymentsLedger.Infrastructure.Payments;
+using PaymentsLedger.Infrastructure.Telemetry;
 using PaymentsLedger.Worker.Messaging;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Events;
@@ -70,9 +73,7 @@ public abstract class OperationConsumer<TProcessor>(
                 return;
             }
 
-            await using var scope = scopeFactory.CreateAsyncScope();
-            await scope.ServiceProvider.GetRequiredService<TProcessor>()
-                .ProcessAsync(messageId, operationId, cancellationToken);
+            await ProcessAsync(delivery, messageId, operationId, cancellationToken);
             await channel.BasicAckAsync(delivery.DeliveryTag, multiple: false, cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -105,6 +106,32 @@ public abstract class OperationConsumer<TProcessor>(
             {
                 await channel.BasicNackAsync(delivery.DeliveryTag, multiple: false, requeue: true, cancellationToken);
             }
+        }
+    }
+
+    private async Task ProcessAsync(
+        BasicDeliverEventArgs delivery, Guid messageId, Guid operationId, CancellationToken cancellationToken)
+    {
+        var traceParent = delivery.BasicProperties.Headers?.TryGetValue(Tracing.ParentHeader, out var header) == true
+            && header is byte[] bytes ? Encoding.ASCII.GetString(bytes) : null;
+
+        using var activity = Tracing.Source.StartActivity(
+            $"process {queue}", ActivityKind.Consumer, Tracing.Parse(traceParent));
+        activity?.SetTag("messaging.system", "rabbitmq");
+        activity?.SetTag("messaging.destination.name", queue);
+        activity?.SetTag("messaging.message.id", messageId.ToString());
+        activity?.SetTag(Tracing.OperationId, operationId.ToString());
+
+        try
+        {
+            await using var scope = scopeFactory.CreateAsyncScope();
+            await scope.ServiceProvider.GetRequiredService<TProcessor>()
+                .ProcessAsync(messageId, operationId, cancellationToken);
+        }
+        catch (Exception exception)
+        {
+            activity.SetError(exception);
+            throw;
         }
     }
 

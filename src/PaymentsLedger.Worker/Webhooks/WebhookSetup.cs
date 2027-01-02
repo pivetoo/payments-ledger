@@ -37,7 +37,8 @@ public static class WebhookSetup
         UseCookies = false,
         // A proxy would open the connection itself, without the check below.
         UseProxy = false,
-        // Internal trace ids are not for merchants.
+        // Internal trace ids are not for merchants. This also keeps the address, which may contain a token, out of
+        // the traces.
         ActivityHeadersPropagator = null,
         ConnectCallback = allowInternalAddresses ? null : PublicAddress.ConnectAsync
     };

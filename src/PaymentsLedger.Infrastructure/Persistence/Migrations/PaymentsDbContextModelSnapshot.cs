@@ -396,6 +396,10 @@ namespace PaymentsLedger.Infrastructure.Persistence.Migrations
                         .IsUnique()
                         .HasDatabaseName("ix_payments_provider_gateway_reference");
 
+                    b.HasIndex("Status", "CreatedAt")
+                        .HasDatabaseName("ix_payments_status_created_at")
+                        .HasFilter("status IN ('pending', 'processing')");
+
                     b.ToTable("payments", null, t =>
                         {
                             t.HasCheckConstraint("ck_payments_amount", "amount > 0");
@@ -461,6 +465,10 @@ namespace PaymentsLedger.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("PaymentId")
                         .HasDatabaseName("ix_refunds_payment_id");
+
+                    b.HasIndex("Status", "CreatedAt")
+                        .HasDatabaseName("ix_refunds_status_created_at")
+                        .HasFilter("status IN ('pending', 'processing')");
 
                     b.ToTable("refunds", null, t =>
                         {

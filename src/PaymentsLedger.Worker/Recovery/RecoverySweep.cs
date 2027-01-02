@@ -3,6 +3,7 @@ using PaymentsLedger.Domain.Payments;
 using PaymentsLedger.Infrastructure.Gateways;
 using PaymentsLedger.Infrastructure.Payments;
 using PaymentsLedger.Infrastructure.Persistence;
+using PaymentsLedger.Infrastructure.Telemetry;
 using PaymentsLedger.Worker.Processing;
 
 namespace PaymentsLedger.Worker.Recovery;
@@ -122,6 +123,11 @@ public sealed class RecoverySweep(
 
     private async Task CheckAsync(GatewayRequest request, CancellationToken cancellationToken)
     {
+        // The request that created the operation ended long ago, so this is a trace of its own.
+        using var activity = Tracing.Source.StartActivity(
+            request is GatewayRefund ? "check refund" : "check payment");
+        activity?.SetTag(Tracing.OperationId, request.Reference.ToString());
+
         try
         {
             await using var scope = scopeFactory.CreateAsyncScope();
@@ -134,6 +140,7 @@ public sealed class RecoverySweep(
         }
         catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
         {
+            activity.SetError(exception);
             logger.LogError(exception, "{Reference} could not be checked", request.Reference);
         }
     }

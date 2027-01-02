@@ -1,15 +1,21 @@
+using System.Diagnostics.Metrics;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using PaymentsLedger.Domain.Ledger;
 using PaymentsLedger.Domain.Payments;
 using PaymentsLedger.Infrastructure.Payments;
 using PaymentsLedger.Infrastructure.Persistence;
+using PaymentsLedger.Infrastructure.Telemetry;
 
 namespace PaymentsLedger.IntegrationTests.Api;
 
 /// <summary>Creates payments and refunds together with their journals, as the worker does.</summary>
 public abstract class LedgerApiTestBase(PostgresFixture postgres) : ApiTestBase(postgres)
 {
+    private static readonly PaymentMetrics Metrics = new(new ServiceCollection().AddMetrics()
+        .BuildServiceProvider().GetRequiredService<IMeterFactory>());
+
     private int _references;
 
     protected Task<HttpClient> CreateAdminAsync(ApiFactory? factory = null) =>
@@ -43,7 +49,8 @@ public abstract class LedgerApiTestBase(PostgresFixture postgres) : ApiTestBase(
     {
         await using var context = CreateContext();
         await new PaymentResults(
-                context, new LedgerWriter(context), new FixedTime(at), NullLogger<PaymentResults>.Instance)
+                context, new LedgerWriter(context), new FixedTime(at), Metrics,
+                NullLogger<PaymentResults>.Instance)
             .RecordAsync(paymentId, result, CancellationToken);
     }
 
@@ -59,7 +66,8 @@ public abstract class LedgerApiTestBase(PostgresFixture postgres) : ApiTestBase(
         await context.SaveChangesAsync(CancellationToken);
         context.ChangeTracker.Clear();
         await new RefundResults(
-                context, new LedgerWriter(context), new FixedTime(succeededAt), NullLogger<RefundResults>.Instance)
+                context, new LedgerWriter(context), new FixedTime(succeededAt), Metrics,
+                NullLogger<RefundResults>.Instance)
             .RecordAsync(refund.Id, result, CancellationToken);
         return result.GatewayReference!;
     }

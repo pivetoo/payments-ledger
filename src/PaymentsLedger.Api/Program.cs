@@ -1,6 +1,8 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
+using OpenTelemetry.Metrics;
+using OpenTelemetry.Trace;
 using PaymentsLedger.Api;
 using PaymentsLedger.Api.Auth;
 using PaymentsLedger.Api.Gateways;
@@ -13,6 +15,7 @@ using PaymentsLedger.Api.Webhooks;
 using PaymentsLedger.Infrastructure;
 using PaymentsLedger.Infrastructure.Gateways;
 using PaymentsLedger.Infrastructure.Settlements;
+using PaymentsLedger.Infrastructure.Telemetry;
 using PaymentsLedger.Infrastructure.Webhooks;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -20,6 +23,11 @@ var builder = WebApplication.CreateBuilder(args);
 // The default request log includes the query string, where a client could have put a token by mistake.
 builder.Logging.AddFilter("Microsoft.AspNetCore.Hosting.Diagnostics", LogLevel.Warning);
 
+builder.Services.AddTelemetry(builder.Configuration, "payments-ledger-api")
+    // The health checks run every few seconds and say nothing about payments.
+    .WithTracing(tracing => tracing.AddAspNetCoreInstrumentation(options =>
+        options.Filter = context => !context.Request.Path.StartsWithSegments("/health")))
+    .WithMetrics(metrics => metrics.AddAspNetCoreInstrumentation());
 builder.Services.AddInfrastructure(builder.Configuration);
 builder.Services.AddFakeGateway(builder.Configuration, TimeSpan.FromSeconds(10));
 builder.Services.AddSecretProtector(builder.Configuration);

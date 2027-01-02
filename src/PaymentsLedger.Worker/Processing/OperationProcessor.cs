@@ -74,7 +74,7 @@ public abstract class OperationProcessor<TOperation>(
 
         // Recorded even if another delivery of this message finished first: that one may have had no definite
         // answer. The row lock and the status prevent recording a result twice.
-        await results.ApplyAsync(operation, result, cancellationToken);
+        var finished = await results.ApplyAsync(operation, result, cancellationToken);
 
         if (!await IsProcessedAsync(messageId, cancellationToken))
         {
@@ -83,6 +83,11 @@ public abstract class OperationProcessor<TOperation>(
 
         await context.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
+
+        if (finished)
+        {
+            results.CountFinished(operation);
+        }
     }
 
     private Task<bool> IsProcessedAsync(Guid messageId, CancellationToken cancellationToken) =>

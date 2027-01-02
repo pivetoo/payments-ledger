@@ -1,10 +1,8 @@
 using System.Net;
-using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
-using PaymentsLedger.Api.Auth;
 using PaymentsLedger.Domain.Payments;
 using PaymentsLedger.Infrastructure.Messaging;
 using PaymentsLedger.Infrastructure.Persistence;
@@ -21,14 +19,7 @@ public sealed class WorkerTests(PostgresFixture postgres, RabbitMqFixture rabbit
     [Fact]
     public async Task One_hundred_requests_with_one_key_make_one_payment_one_charge_and_one_journal()
     {
-        await using var api = new ApiFactory(ConnectionString, RabbitMqUri, new Dictionary<string, string>
-        {
-            ["Seed:Merchants:0:Name"] = "Globex",
-            ["Seed:Merchants:0:ClientId"] = "globex",
-            ["Seed:Merchants:0:ClientSecret"] = "test-secret",
-            ["Seed:Merchants:0:FeeBps"] = "400"
-        });
-        await api.Services.SeedClientsAsync();
+        await using var api = await CreateApiAsync();
         using var client = await CreateApiClientAsync(api);
         await StartWorkerAsync();
 
@@ -188,23 +179,6 @@ public sealed class WorkerTests(PostgresFixture postgres, RabbitMqFixture rabbit
         ResponseBody = "{}",
         ExpiresAt = expiresAt
     };
-
-    private static async Task<HttpClient> CreateApiClientAsync(ApiFactory api)
-    {
-        var client = api.CreateClient();
-        using var response = await client.PostAsync("/connect/token", new FormUrlEncodedContent(
-            new Dictionary<string, string>
-            {
-                ["grant_type"] = "client_credentials",
-                ["client_id"] = "globex",
-                ["client_secret"] = "test-secret",
-                ["scope"] = "payments:read payments:write"
-            }), CancellationToken);
-        var json = await response.Content.ReadFromJsonAsync<JsonElement>(CancellationToken);
-        client.DefaultRequestHeaders.Authorization =
-            new AuthenticationHeaderValue("Bearer", json.GetProperty("access_token").GetString());
-        return client;
-    }
 
     private async Task<bool> IsPublishedAsync(Guid messageId)
     {
