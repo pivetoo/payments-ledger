@@ -160,3 +160,40 @@ journals=$(curl -sS --fail "$api/v1/ledger/journals?payment_id=$charged" -H "Aut
 curl -sS --fail "$api/v1/balances" -H "Authorization: Bearer $token" | grep -q '"currency": *"BRL"' ||
   fail "the merchant should have a balance"
 echo "ok: the ledger shows the history of a payment"
+
+grafana=http://127.0.0.1:3000/api/datasources/proxy/uid
+
+# Takes a pattern and the arguments of curl. Traces and metrics take a few seconds to arrive.
+expect_telemetry() {
+  pattern=$1
+  shift
+  for _ in $(seq 1 60); do
+    curl -sS "$@" | grep -q "$pattern" && return
+    sleep 1
+  done
+  fail "Grafana should have: $pattern"
+}
+
+find_trace() {
+  # Without a time range, only the last moments are searched.
+  curl -sS -G "$grafana/tempo/api/search" -d "start=$run" -d "end=$(date +%s)" \
+    --data-urlencode "q={ name = \"process payments.charge\" && span.payments_ledger.operation.id = \"$1\" }" |
+    sed -n 's/.*"traceID": *"\([0-9a-f]*\)".*/\1/p'
+}
+
+for _ in $(seq 1 60); do
+  trace=$(find_trace "$charged")
+  [ -n "$trace" ] && break
+  sleep 1
+done
+[ -n "$trace" ] || fail "payment $charged should have a trace"
+for service in payments-ledger-api payments-ledger-worker fake-gateway; do
+  expect_telemetry "\"$service\"" "$grafana/tempo/api/traces/$trace"
+done
+echo "ok: one trace follows the payment through the API, the worker and the gateway"
+
+expect_telemetry '"value":\[[0-9.]*,"0"\]' -G "$grafana/prometheus/api/v1/query" \
+  --data-urlencode "query=max(payments_ledger_ledger_unbalanced_journals)"
+expect_telemetry '"status":"succeeded"' -G "$grafana/prometheus/api/v1/query" \
+  --data-urlencode "query=payments_ledger_operations_finished_total > 0"
+echo "ok: the metrics arrive and every journal balances"

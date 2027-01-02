@@ -1,14 +1,17 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
+using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text;
+using System.Text.Json;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using PaymentsLedger.Api.Auth;
 using PaymentsLedger.Domain.Ledger;
 using PaymentsLedger.Domain.Merchants;
 using PaymentsLedger.Domain.Payments;
@@ -115,6 +118,47 @@ public abstract class WorkerTestBase(PostgresFixture postgres, RabbitMqFixture r
         var worker = BuildWorker(settings);
         await worker.StartAsync(CancellationToken);
         return worker;
+    }
+
+    /// <summary>An API with the merchant Globex.</summary>
+    /// <param name="useRealPort">Listens on the network, so that others can call it.</param>
+    protected async Task<ApiFactory> CreateApiAsync(
+        IReadOnlyDictionary<string, string>? settings = null, Action<IServiceCollection>? configure = null,
+        bool useRealPort = false)
+    {
+        var api = new ApiFactory(ConnectionString, RabbitMqUri, new Dictionary<string, string>(settings ?? new Dictionary<string, string>())
+        {
+            ["Seed:Merchants:0:Name"] = "Globex",
+            ["Seed:Merchants:0:ClientId"] = "globex",
+            ["Seed:Merchants:0:ClientSecret"] = "test-secret",
+            ["Seed:Merchants:0:FeeBps"] = "400"
+        }, configure);
+
+        if (useRealPort)
+        {
+            api.UseKestrel(options => options.Listen(IPAddress.Loopback, 0));
+            api.StartServer();
+        }
+
+        await api.Services.SeedClientsAsync();
+        return api;
+    }
+
+    protected static async Task<HttpClient> CreateApiClientAsync(ApiFactory api)
+    {
+        var client = api.CreateClient();
+        using var response = await client.PostAsync("/connect/token", new FormUrlEncodedContent(
+            new Dictionary<string, string>
+            {
+                ["grant_type"] = "client_credentials",
+                ["client_id"] = "globex",
+                ["client_secret"] = "test-secret",
+                ["scope"] = "payments:read payments:write"
+            }), CancellationToken);
+        var json = await response.Content.ReadFromJsonAsync<JsonElement>(CancellationToken);
+        client.DefaultRequestHeaders.Authorization =
+            new AuthenticationHeaderValue("Bearer", json.GetProperty("access_token").GetString());
+        return client;
     }
 
     /// <summary>Stores a payment and its event the same way the API does.</summary>

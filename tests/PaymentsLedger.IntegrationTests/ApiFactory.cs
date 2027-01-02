@@ -1,11 +1,13 @@
 using System.Security.Cryptography;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace PaymentsLedger.IntegrationTests;
 
 public sealed class ApiFactory(
-    string? postgres, string? rabbitMq, IReadOnlyDictionary<string, string>? settings = null)
+    string? postgres, string? rabbitMq, IReadOnlyDictionary<string, string>? settings = null,
+    Action<IServiceCollection>? configure = null)
     : WebApplicationFactory<Program>
 {
     public const string GatewayWebhookSecret = "test-webhook-secret";
@@ -32,5 +34,7 @@ public sealed class ApiFactory(
         {
             builder.UseSetting(key, value);
         }
+
+        builder.ConfigureServices(services => configure?.Invoke(services));
     }
 }

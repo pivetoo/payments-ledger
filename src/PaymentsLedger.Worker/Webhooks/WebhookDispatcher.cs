@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using PaymentsLedger.Domain.Webhooks;
 using PaymentsLedger.Infrastructure.Persistence;
+using PaymentsLedger.Infrastructure.Telemetry;
 
 namespace PaymentsLedger.Worker.Webhooks;
 
@@ -10,7 +11,7 @@ namespace PaymentsLedger.Worker.Webhooks;
 /// </summary>
 public sealed class WebhookDispatcher(
     IServiceScopeFactory scopeFactory, WebhookSender sender, TimeProvider timeProvider, WorkerOptions options,
-    ILogger<WebhookDispatcher> logger)
+    PaymentMetrics metrics, ILogger<WebhookDispatcher> logger)
     : BackgroundService
 {
     private const int MaxInFlight = 200;
@@ -135,6 +136,7 @@ public sealed class WebhookDispatcher(
 
             // Saved even during shutdown: the merchant has already answered.
             await context.SaveChangesAsync(CancellationToken.None);
+            metrics.CountWebhookAttempt(delivery.Status);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {

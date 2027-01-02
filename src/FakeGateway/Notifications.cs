@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
@@ -13,9 +14,13 @@ public sealed class Notifications(
 {
     private const int MaxAttempts = 5;
 
-    private readonly Channel<Operation> _queue = Channel.CreateUnbounded<Operation>();
+    private readonly Channel<(Operation Operation, ActivityContext Trace)> _queue =
+        Channel.CreateUnbounded<(Operation, ActivityContext)>();
 
-    public void Send(Operation operation) => _queue.Writer.TryWrite(operation);
+    internal static readonly ActivitySource ActivitySource = new("FakeGateway");
+
+    public void Send(Operation operation) =>
+        _queue.Writer.TryWrite((operation, Activity.Current?.Context ?? default));
 
     protected override Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -33,7 +38,12 @@ public sealed class Notifications(
 
         return Parallel.ForEachAsync(
             _queue.Reader.ReadAllAsync(stoppingToken), stoppingToken,
-            async (operation, cancellationToken) => await DeliverAsync(url, secret, operation, cancellationToken));
+            async (item, cancellationToken) =>
+            {
+                // The request that caused the notification is usually over by now, but it is the same trace.
+                using var activity = ActivitySource.StartActivity("notify", ActivityKind.Internal, item.Trace);
+                await DeliverAsync(url, secret, item.Operation, cancellationToken);
+            });
     }
 
     private async Task DeliverAsync(string url, string secret, Operation operation, CancellationToken cancellationToken)

@@ -1,9 +1,11 @@
+using System.Diagnostics;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using PaymentsLedger.Domain.Payments;
 using PaymentsLedger.Infrastructure.Gateways;
 using PaymentsLedger.Infrastructure.Payments;
 using PaymentsLedger.Infrastructure.Persistence;
+using PaymentsLedger.Infrastructure.Telemetry;
 
 namespace PaymentsLedger.Api.Gateways;
 
@@ -50,6 +52,8 @@ public static class GatewayWebhookEndpoints
         {
             return Results.Problem("The body cannot be read.", statusCode: StatusCodes.Status400BadRequest);
         }
+
+        Activity.Current?.SetTag(Tracing.OperationId, webhook.Reference.ToString());
 
         try
         {

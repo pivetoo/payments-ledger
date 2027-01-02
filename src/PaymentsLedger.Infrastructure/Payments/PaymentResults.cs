@@ -4,12 +4,14 @@ using PaymentsLedger.Domain.Ledger;
 using PaymentsLedger.Domain.Payments;
 using PaymentsLedger.Infrastructure.Messaging;
 using PaymentsLedger.Infrastructure.Persistence;
+using PaymentsLedger.Infrastructure.Telemetry;
 
 namespace PaymentsLedger.Infrastructure.Payments;
 
 public sealed class PaymentResults(
-    PaymentsDbContext context, LedgerWriter ledger, TimeProvider timeProvider, ILogger<PaymentResults> logger)
-    : OperationResults<Payment>(context, timeProvider, logger)
+    PaymentsDbContext context, LedgerWriter ledger, TimeProvider timeProvider, PaymentMetrics metrics,
+    ILogger<PaymentResults> logger)
+    : OperationResults<Payment>(context, timeProvider, metrics, logger)
 {
     public override async Task<Payment> LockAsync(Guid id, CancellationToken cancellationToken) =>
         await Context.LockPaymentAsync(id, cancellationToken)

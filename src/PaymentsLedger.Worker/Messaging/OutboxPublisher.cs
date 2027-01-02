@@ -1,7 +1,9 @@
+using System.Diagnostics;
 using System.Text;
 using Microsoft.EntityFrameworkCore;
 using PaymentsLedger.Infrastructure.Messaging;
 using PaymentsLedger.Infrastructure.Persistence;
+using PaymentsLedger.Infrastructure.Telemetry;
 using RabbitMQ.Client;
 
 namespace PaymentsLedger.Worker.Messaging;
@@ -76,21 +78,40 @@ public sealed class OutboxPublisher(
 
     private static async Task PublishAsync(IChannel channel, OutboxMessage message, CancellationToken cancellationToken)
     {
+        // Continues the trace of the request, or of whatever else caused the event.
+        using var activity = Tracing.Source.StartActivity(
+            $"publish {message.Type}", ActivityKind.Producer, Tracing.Parse(message.TraceContext));
+        activity?.SetTag("messaging.system", "rabbitmq");
+        activity?.SetTag("messaging.destination.name", Topology.Exchange);
+        activity?.SetTag("messaging.message.id", message.Id.ToString());
+
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(ConfirmTimeout);
 
-        await channel.BasicPublishAsync(
-            Topology.Exchange,
-            routingKey: message.Type,
-            mandatory: true,
-            new BasicProperties
-            {
-                MessageId = message.Id.ToString(),
-                Type = message.Type,
-                ContentType = "application/json",
-                DeliveryMode = DeliveryModes.Persistent
-            },
-            Encoding.UTF8.GetBytes(message.Payload),
-            timeout.Token);
+        var properties = new BasicProperties
+        {
+            MessageId = message.Id.ToString(),
+            Type = message.Type,
+            ContentType = "application/json",
+            DeliveryMode = DeliveryModes.Persistent
+        };
+
+        // Without a span of its own, the message still carries the stored context.
+        if ((activity?.Id ?? message.TraceContext) is { } traceParent)
+        {
+            properties.Headers = new Dictionary<string, object?> { [Tracing.ParentHeader] = traceParent };
+        }
+
+        try
+        {
+            await channel.BasicPublishAsync(
+                Topology.Exchange, routingKey: message.Type, mandatory: true, properties,
+                Encoding.UTF8.GetBytes(message.Payload), timeout.Token);
+        }
+        catch (Exception exception)
+        {
+            activity.SetError(exception);
+            throw;
+        }
     }
 }

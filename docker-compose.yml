@@ -7,6 +7,11 @@ x-connections: &connections
 x-webhook-key: &webhook-key
   Webhooks__EncryptionKey: ${WEBHOOK_ENCRYPTION_KEY:-bG9jYWwgZGV2ZWxvcG1lbnQga2V5LCBub3Qgc2VjcmU=} # gitleaks:allow
 
+# Traces and metrics. Nothing depends on this service: without it they are dropped.
+x-telemetry: &telemetry
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://grafana:4317
+  OTEL_METRIC_EXPORT_INTERVAL: "5000"
+
 x-dependencies: &dependencies
   postgres:
     condition: service_healthy
@@ -79,7 +84,7 @@ services:
       args:
         PROJECT: PaymentsLedger.Api
     environment:
-      <<: [*connections, *webhook-key]
+      <<: [*connections, *webhook-key, *telemetry]
       # Allows plain HTTP and a temporary token signing key.
       ASPNETCORE_ENVIRONMENT: Development
       Auth__Issuer: http://localhost:8080/
@@ -101,7 +106,7 @@ services:
       args:
         PROJECT: PaymentsLedger.Worker
     environment:
-      <<: [*connections, *webhook-key]
+      <<: [*connections, *webhook-key, *telemetry]
       # Allows webhooks to plain HTTP and internal addresses.
       DOTNET_ENVIRONMENT: Development
       Gateway__BaseUrl: http://fake-gateway:8080
@@ -118,6 +123,7 @@ services:
       args:
         PROJECT: FakeGateway
     environment:
+      <<: *telemetry
       Webhook__Url: http://api:8080/v1/gateway-webhooks/fake
       Webhook__Secret: ${GATEWAY_WEBHOOK_SECRET:-local_only}
     healthcheck:
@@ -125,6 +131,23 @@ services:
       interval: 5s
       timeout: 5s
       retries: 20
+
+  # Grafana with everything it needs to receive and store traces and metrics. For development only: it has no
+  # password, so the port is only open to this machine.
+  grafana:
+    image: grafana/otel-lgtm:0.44.0
+    environment:
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /dashboards/payments-ledger.json
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - ./observability/dashboards.yaml:/otel-lgtm/grafana/conf/provisioning/dashboards/payments-ledger.yaml:ro
+      - ./observability/payments-ledger.json:/dashboards/payments-ledger.json:ro
+    healthcheck:
+      test: ["CMD", "/otel-lgtm/docker/healthcheck.sh"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
 
 volumes:
   postgres-data:

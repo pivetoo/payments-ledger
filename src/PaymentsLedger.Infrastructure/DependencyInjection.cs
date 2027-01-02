@@ -6,6 +6,7 @@ using Npgsql;
 using PaymentsLedger.Infrastructure.Health;
 using PaymentsLedger.Infrastructure.Payments;
 using PaymentsLedger.Infrastructure.Persistence;
+using PaymentsLedger.Infrastructure.Telemetry;
 using RabbitMQ.Client;
 
 namespace PaymentsLedger.Infrastructure;
@@ -35,6 +36,8 @@ public static class DependencyInjection
             options.UseNpgsql(provider.GetRequiredService<NpgsqlDataSource>());
             PaymentsDbContext.ConfigureModel(options);
         });
+        services.AddMetrics();
+        services.AddSingleton<PaymentMetrics>();
         services.AddScoped<LedgerWriter>();
         services.AddScoped<LedgerBalances>();
         services.AddScoped<LedgerReader>();

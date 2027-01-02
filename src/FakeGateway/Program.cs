@@ -1,4 +1,7 @@
 using System.Text.Json;
+using OpenTelemetry;
+using OpenTelemetry.Resources;
+using OpenTelemetry.Trace;
 
 namespace FakeGateway;
 
@@ -8,6 +11,19 @@ public sealed class Program
     public static void Main(string[] args)
     {
         var builder = WebApplication.CreateBuilder(args);
+        var telemetry = builder.Services.AddOpenTelemetry()
+            .ConfigureResource(resource => resource.AddService("fake-gateway"))
+            .WithTracing(tracing => tracing
+                .AddSource(Notifications.ActivitySource.Name)
+                .AddAspNetCoreInstrumentation(options =>
+                    options.Filter = context => !context.Request.Path.StartsWithSegments("/health"))
+                .AddHttpClientInstrumentation());
+
+        if (!string.IsNullOrWhiteSpace(builder.Configuration["OTEL_EXPORTER_OTLP_ENDPOINT"]))
+        {
+            telemetry.UseOtlpExporter();
+        }
+
         builder.Services.AddHealthChecks();
         builder.Services.AddHttpClient();
         builder.Services.AddSingleton<OperationStore>();
